@@ -26,12 +26,30 @@ async def _leave_checkout(state: FSMContext) -> None:
         await state.update_data(co=None)
 
 
+async def _drop_reply_keyboard(message: Message) -> None:
+    """Убирает старую клавиатуру чат-версии. Одно сообщение не может нести и её снятие, и кнопку
+    мини-приложения, поэтому шлём служебное сообщение со снятием и сразу удаляем его."""
+    try:
+        tmp = await message.answer("…", reply_markup=K.ReplyKeyboardRemove())
+        await tmp.delete()
+    except Exception:  # noqa: BLE001 — косметика, не должна мешать приветствию
+        pass
+
+
+async def _to_webapp(message: Message, state: FSMContext, text: str, button: str, path: str = "") -> None:
+    """Кнопки старой клавиатуры ведут в мини-приложение, когда оно включено."""
+    await _leave_checkout(state)
+    await _drop_reply_keyboard(message)
+    await message.answer(text, reply_markup=K.open_shop(button, path))
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, db: Database, settings: Settings) -> None:
     await _leave_checkout(state)
     user = message.from_user
     db.touch_user(user.id, user.full_name, user.username)
     if settings.webapp_url:
+        await _drop_reply_keyboard(message)
         text = T.welcome_webapp(settings.shop_name, settings.shop_tagline, user.first_name or "")
         if settings.welcome_photo:
             try:
@@ -55,6 +73,8 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, settings:
 @router.message(F.text == T.BTN_CATALOG)
 @router.message(Command("catalog"))
 async def msg_catalog(message: Message, state: FSMContext, catalog: Catalog, db: Database, settings: Settings) -> None:
+    if settings.webapp_url:
+        return await _to_webapp(message, state, T.IN_WEBAPP_CATALOG, "🛍 Открыть каталог")
     await _leave_checkout(state)
     if await screens.catalog_ready(message, catalog):
         await screens.open_card(message, catalog=catalog, db=db, settings=settings, state=state, scope="a")
@@ -64,6 +84,8 @@ async def msg_catalog(message: Message, state: FSMContext, catalog: Catalog, db:
 @router.message(Command("categories"))
 async def msg_categories(message: Message, state: FSMContext, catalog: Catalog, db: Database,
                          settings: Settings) -> None:
+    if settings.webapp_url:
+        return await _to_webapp(message, state, T.IN_WEBAPP_CATALOG, "🛍 Открыть каталог")
     await _leave_checkout(state)
     if await screens.catalog_ready(message, catalog):
         await screens.open_categories(message, catalog=catalog, db=db, settings=settings, state=state)
@@ -72,6 +94,8 @@ async def msg_categories(message: Message, state: FSMContext, catalog: Catalog, 
 @router.message(F.text == T.BTN_CART)
 @router.message(Command("cart"))
 async def msg_cart(message: Message, state: FSMContext, catalog: Catalog, db: Database, settings: Settings) -> None:
+    if settings.webapp_url:
+        return await _to_webapp(message, state, T.IN_WEBAPP_CART, "🛒 Открыть корзину", "#cart")
     await _leave_checkout(state)
     if await screens.catalog_ready(message, catalog):
         await screens.open_cart(message, catalog=catalog, db=db, settings=settings)
@@ -81,6 +105,8 @@ async def msg_cart(message: Message, state: FSMContext, catalog: Catalog, db: Da
 @router.message(Command("orders"))
 async def msg_orders(message: Message, state: FSMContext, db: Database, settings: Settings, billz: BillzClient,
                      cashback_cache: CashbackCache) -> None:
+    if settings.webapp_url:
+        return await _to_webapp(message, state, T.IN_WEBAPP_ORDERS, "📦 Мои заказы", "#profile")
     await _leave_checkout(state)
     await screens.open_orders(message, db=db, settings=settings, billz=billz, cashback_cache=cashback_cache)
 

@@ -429,3 +429,32 @@ def test_admin_chat_id_resolves_supergroup_form(tmp_path):
         assert admin.admin_chat(settings) == -5605056497
 
     asyncio.run(scenario())
+
+
+def test_webapp_mode_points_chat_buttons_to_mini_app(tmp_path):
+    from bot import keyboards as K
+    from bot import texts as T
+
+    from .tg_emulator import Client, TgUser
+
+    async def scenario():
+        dp, bot, db, billz = setup(tmp_path, webapp_url="https://shop.test")
+        K.configure("https://shop.test")
+        try:
+            user = Client(dp, bot, TgUser(77, "Нигора"), verbose=False)
+            await user.text("/start")
+            # старая клавиатура снята служебным сообщением, которое сразу удалено
+            assert any(e[0] == "DELETE" and e[1] == 77 for e in bot.log)
+            welcome = bot.last(77)
+            assert "Открыть магазин" in body(welcome)
+            assert welcome.reply_markup.inline_keyboard[0][0].web_app.url == "https://shop.test"
+
+            await user.text(T.BTN_CART)  # кнопка со старой клавиатуры
+            reply = bot.last(77)
+            assert reply.reply_markup.inline_keyboard[0][0].web_app.url == "https://shop.test#cart"
+            await user.text(T.BTN_ORDERS)
+            assert bot.last(77).reply_markup.inline_keyboard[0][0].web_app.url == "https://shop.test#profile"
+        finally:
+            K.configure(None)
+
+    asyncio.run(scenario())

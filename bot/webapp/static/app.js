@@ -133,6 +133,8 @@
   }
 
   function indexCatalog(data) {
+    // Новинки в BILLZ часто приходят без фото — показываем их после товаров с фото (порядок внутри сохраняется).
+    data.products.sort((a, b) => (b.i.length ? 1 : 0) - (a.i.length ? 1 : 0));
     state.data = data;
     state.byKey.clear(); state.variant.clear(); state.kids.clear();
     for (const c of data.categories) {

@@ -97,6 +97,11 @@ def welcome(shop: str, tagline: str, first_name: str) -> str:
     return "\n".join(lines)
 
 
+IN_WEBAPP_CATALOG = "Каталог с фото, размерами и ценами теперь в мини-приложении магазина 👇"
+IN_WEBAPP_CART = "Корзина теперь в мини-приложении магазина 👇"
+IN_WEBAPP_ORDERS = "Заказы, их статусы и кэшбек — в профиле мини-приложения 👇"
+
+
 def welcome_webapp(shop: str, tagline: str, first_name: str) -> str:
     lines = [f"<b>{h(shop.upper())}</b>"]
     if tagline:

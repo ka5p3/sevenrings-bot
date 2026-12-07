@@ -103,7 +103,7 @@ async def msg_catalog(message: Message, state: FSMContext, catalog: Catalog, db:
 async def msg_categories(message: Message, state: FSMContext, catalog: Catalog, db: Database,
                          settings: Settings) -> None:
     if settings.webapp_url:
-        return await _to_webapp(message, state, db, T.IN_WEBAPP_CATALOG, "🛍 Открыть каталог")
+        return await _to_webapp(message, state, db, T.IN_WEBAPP_CATEGORIES, "🗂 Открыть категории", "#cats")
     await _leave_checkout(state)
     if await screens.catalog_ready(message, catalog):
         await screens.open_categories(message, catalog=catalog, db=db, settings=settings, state=state)

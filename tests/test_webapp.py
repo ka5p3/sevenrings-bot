@@ -127,3 +127,61 @@ def test_register_from_webapp(tmp_path):
         assert me["cashback"] == {"registered": True, "balance": 0}
 
     asyncio.run(run())
+
+
+def test_product_type_from_name():
+    from bot.webapp.subcats import product_type
+
+    assert product_type("СЕРЬГИ ПУСЕТЫ ЗОЛ") == "Серьги"
+    assert product_type("ЦЕПОЧКА НА ЛЕСКЕ КУЛОН ЦВЕТОК") == "Цепочки"  # первое слово важнее
+    assert product_type("КУЛОНЫ БУКВЫ") == "Кулоны"
+    assert product_type("ПАЛЬТО-ПИДЖАК КЛАССИЧЕСКОЕ АЙВОРИ") == "Пальто"
+    assert product_type("ВЯЗАНЫЙ СВИТЕР ОБЪЁМНЫЙ") == "Свитеры"  # прилагательное пропускаем
+    assert product_type("КРАБИКИ МИНИ НАБОР") == "Крабы"
+    assert product_type("250.000") is None
+
+
+def test_split_by_type_rules():
+    from bot.webapp.subcats import OTHER, split_by_type
+
+    names = {f"s{i}": "СЕРЬГИ КОЛЬЦА" for i in range(5)}
+    names |= {f"c{i}": "ЦЕПОЧКА ТОНКАЯ" for i in range(3)}
+    names |= {"w": "ЧАСЫ ЖЕНСКИЕ", "x": "250.000"}
+    parts = split_by_type(names)
+    assert list(parts) == ["Серьги", "Цепочки", OTHER]  # по размеру, «Другое» в конце
+    assert sorted(parts[OTHER]) == ["w", "x"]  # одиночный тип и неузнанное — в «Другое»
+
+    assert split_by_type({f"n{i}": "НОСКИ ХЛОПОК" for i in range(20)}) is None  # один тип
+    assert split_by_type({f"s{i}": "СЕРЬГИ" for i in range(3)} | {"c": "ЦЕПОЧКА", "d": "ЦЕПЬ"}) is None  # мало
+    mixed = {f"q{i}": f"ЧЁРНАЯ ВЕЩЬ {i}" for i in range(6)} | {f"s{i}": "СУМКА" for i in range(3)}
+    mixed |= {f"r{i}": "РУБАШКА" for i in range(3)}
+    assert split_by_type(mixed) is None  # словарь узнал меньше 60%
+
+
+def test_catalog_payload_adds_type_subcategories_only_without_billz_ones(tmp_path):
+    from bot.catalog import Catalog
+    from bot.webapp.logic import catalog_payload
+
+    from .fake_billz import CAT_EARRINGS, SHOP, FakeBillz, product
+    from .test_flow import make_settings
+
+    flat = [product(f"e{i}", f"СЕРЬГИ МОДЕЛЬ {i}", 100000, 2, [CAT_EARRINGS], photos=1) for i in range(5)]
+    flat += [product(f"k{i}", f"КУЛОН МОДЕЛЬ {i}", 90000, 1, [CAT_EARRINGS], photos=1) for i in range(4)]
+    billz = FakeBillz(products=flat, categories=[{"id": CAT_EARRINGS, "name": "УКРАШЕНИЯ", "subRows": []}])
+    catalog = Catalog(billz, shop_ids=(SHOP,))
+    asyncio.run(catalog.refresh())
+    data = catalog_payload(catalog, make_settings(tmp_path))
+    root = next(c for c in data["categories"] if c["n"] == "УКРАШЕНИЯ")
+    subs = [c for c in data["categories"] if c["p"] == root["k"]]
+    assert [(c["n"], c["c"], c.get("auto")) for c in subs] == [("Серьги", 5, True), ("Кулоны", 4, True)]
+    earring = next(p for p in data["products"] if p["n"] == "СЕРЬГИ МОДЕЛЬ 0")
+    assert root["k"] in earring["c"] and subs[0]["k"] in earring["c"] and subs[1]["k"] not in earring["c"]
+
+    # настоящие подкатегории BILLZ важнее: у «Украшений» из фейковых данных они есть — авто не добавляем
+    billz2 = FakeBillz()
+    catalog2 = Catalog(billz2, shop_ids=(SHOP,))
+    asyncio.run(catalog2.refresh())
+    data2 = catalog_payload(catalog2, make_settings(tmp_path))
+    jewelry_key = next(c["k"] for c in data2["categories"] if c["n"] == "Украшения")
+    assert all(not c.get("auto") for c in data2["categories"] if c["p"] == jewelry_key)
+

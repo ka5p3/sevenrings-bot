@@ -25,10 +25,9 @@
     form: Object.assign({ name: "", phone: "", address: "", comment: "", payment: "", delivery: "delivery", useCb: false },
       loadJSON(FORM_KEY, {})),
     errors: {},
-    cat: null,
-    sub: null,
+    catSub: {},
+    shownBy: {},
     q: "",
-    shown: PAGE,
     picked: {},
     pending: false,
     lastOrder: null,
@@ -159,7 +158,6 @@
       const withPhoto = inCat.find((p) => p.i.length);
       c.img = withPhoto ? withPhoto.i[0] : "";
     }
-    if (state.cat && !data.categories.some((c) => c.k === state.cat)) { state.cat = null; state.sub = null; }
     // Наличие могло уменьшиться — не даём держать в корзине больше, чем есть.
     state.cart = state.cart.filter((l) => state.variant.has(l.v)).map((l) => {
       const s = state.variant.get(l.v).v.s;
@@ -278,9 +276,9 @@
   }
   window.addEventListener("hashchange", () => render());
 
-  const TAB_OF = { home: "home", p: "home", cart: "cart", checkout: "cart", profile: "profile", done: "profile" };
-  const WITH_TABS = new Set(["home", "cart", "profile"]);
-  const WITH_BACK = new Set(["p", "checkout"]);
+  const TAB_OF = { home: "home", p: "home", cats: "cats", cat: "cats", cart: "cart", checkout: "cart", profile: "profile", done: "profile" };
+  const WITH_TABS = new Set(["home", "cats", "cat", "cart", "profile"]);
+  const WITH_BACK = new Set(["p", "cat", "checkout"]);
 
   function render() {
     if (!state.data) return;
@@ -288,7 +286,7 @@
     const key = `${r.name}/${r.arg}`;
     const changed = key !== state.routeKey;
     state.routeKey = key;
-    const views = { home: viewHome, p: viewProduct, cart: viewCart, checkout: viewCheckout, done: viewDone, profile: viewProfile };
+    const views = { home: viewHome, cats: viewCats, cat: viewCat, p: viewProduct, cart: viewCart, checkout: viewCheckout, done: viewDone, profile: viewProfile };
     const active = document.activeElement;
     const focusId = !changed && active && active.id && $app.contains(active) ? active.id : "";
     const caret = focusId && typeof active.selectionStart === "number" ? active.selectionStart : null;
@@ -334,12 +332,12 @@
   }
 
   // ------------------------------------------------------------ каталог
-  function visibleProducts() {
-    const q = state.q.trim().toLowerCase();
-    if (q) return state.data.products.filter((p) => p.search.includes(q));
-    const key = state.sub || state.cat;
-    return key ? state.data.products.filter((p) => p.c.includes(key)) : state.data.products;
+  // Названия категорий в BILLZ набраны капсом — в заголовках и подписях показываем «Для волос», а не «ДЛЯ ВОЛОС».
+  function catName(n) {
+    const s = String(n || "");
+    return /[А-ЯЁ]/.test(s) && s === s.toUpperCase() ? s.charAt(0) + s.slice(1).toLowerCase() : s;
   }
+  const inCat = (key) => state.data.products.filter((p) => p.c.includes(key));
 
   function card(p) {
     const off = discount(p.min, p.old);
@@ -352,61 +350,96 @@
     </a>`;
   }
 
-  function ring(key, name, src, on) {
-    const inner = key === null ? RINGS : src ? `<img src="${esc(src)}" alt="" decoding="async">` : `<span class="mono">${esc(name.slice(0, 1))}</span>`;
-    return `<button type="button" class="ring" data-act="cat" data-k="${esc(key || "")}" aria-pressed="${on}">
+  function ring(act, key, name, src, on, attrs) {
+    const inner = src ? `<img src="${esc(src)}" alt="" decoding="async">` : key ? `<span class="mono">${esc(name.slice(0, 1))}</span>` : RINGS;
+    return `<button type="button" class="ring" data-act="${act}" data-k="${esc(key || "")}" ${attrs || ""} aria-pressed="${on}">
       <span class="disc">${inner}</span><span class="lbl">${esc(name)}</span></button>`;
   }
-  const pill = (key, name, on) =>
-    `<button type="button" class="pill" data-act="sub" data-k="${esc(key || "")}" aria-pressed="${on}">${esc(name)}</button>`;
 
+  const SEARCH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.25"/><path d="m15.25 15.25 4.5 4.5"/></svg>';
+
+  // Каталог: все товары подряд и поиск.
   function viewHome() {
     const d = state.data;
-    const roots = state.kids.get("") || [];
-    const subs = state.cat ? state.kids.get(state.cat) || [] : [];
-    const searching = !!state.q.trim();
     $app.innerHTML = `
       <header class="top">
         <h1 class="word">${esc(d.shop)}</h1>
         ${d.tagline ? `<p class="tagline">${esc(d.tagline)}</p>` : ""}
-        <label class="search">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.25"/><path d="m15.25 15.25 4.5 4.5"/></svg>
+        <label class="search">${SEARCH_ICON}
           <input id="q" type="search" placeholder="Название или артикул" value="${esc(state.q)}"
                  enterkeyhint="search" autocomplete="off" aria-label="Поиск по каталогу">
         </label>
       </header>
-      <div class="rings${searching ? " dim" : ""}">${ring(null, "Все", "", !state.cat && !searching)}${roots
-        .map((c) => ring(c.k, c.n, c.img, state.cat === c.k && !searching)).join("")}</div>
-      ${subs.length && !searching ? `<div class="subs">${pill(null, "Все", !state.sub)}${subs
-        .map((c) => pill(c.k, c.n, state.sub === c.k)).join("")}</div>` : ""}
       <div id="gridwrap"></div>`;
-    renderGrid();
+    renderHomeGrid();
+    setMain(null);
+  }
+  function renderHomeGrid() {
+    const q = state.q.trim().toLowerCase();
+    const list = q ? state.data.products.filter((p) => p.search.includes(q)) : state.data.products;
+    renderGrid(list, q ? `Найдено: ${list.length}` : null, q ? "Ничего не нашли. Попробуйте другое слово или артикул." : "");
+  }
+
+  // Категории — как в BILLZ: раздел, внутри подкатегории.
+  function viewCats() {
+    const roots = (state.kids.get("") || []).slice().sort((a, b) => b.count - a.count);
+    $app.innerHTML = `
+      <h1 class="h1">Категории</h1>
+      <div class="cats">${roots.map((c) => {
+        const subs = state.kids.get(c.k) || [];
+        const hint = subs.length ? subs.slice(0, 3).map((x) => catName(x.n)).join(", ") + (subs.length > 3 ? " и ещё " + (subs.length - 3) : "") : "";
+        return `<a class="cat" href="#cat/${esc(c.k)}" data-go="cat/${esc(c.k)}">
+          <span class="disc">${c.img ? `<img src="${esc(c.img)}" alt="" loading="lazy" decoding="async">` : `<span class="mono">${esc(catName(c.n).slice(0, 1))}</span>`}</span>
+          <span class="t"><b>${esc(catName(c.n))}</b>${hint ? `<small>${esc(hint)}</small>` : ""}</span>
+          <span class="n">${c.count}</span>
+          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg>
+        </a>`;
+      }).join("")}</div>`;
+    setMain(null);
+  }
+
+  function viewCat(key) {
+    const cat = state.data.categories.find((c) => c.k === key);
+    if (!cat) { go("cats", { replace: true }); return; }
+    const subs = state.kids.get(cat.k) || [];
+    let sub = state.catSub[cat.k] || null;
+    if (sub && !subs.some((x) => x.k === sub)) sub = null;
+    const list = inCat(sub || cat.k);
+    $app.innerHTML = `
+      <header class="cat-head">
+        <h1 class="h1">${esc(catName(cat.n))}</h1>
+        ${cat.p && state.data.categories.some((c) => c.k === cat.p)
+          ? `<p class="sub">${esc(catName(state.data.categories.find((c) => c.k === cat.p).n))}</p>` : ""}
+      </header>
+      ${subs.length ? `<div class="rings">${ring("sub", "", "Все", "", !sub, `data-c="${esc(cat.k)}"`)}${subs
+        .map((x) => ring("sub", x.k, catName(x.n), x.img, sub === x.k, `data-c="${esc(cat.k)}"`)).join("")}</div>` : ""}
+      <div id="gridwrap"></div>`;
+    renderGrid(list, null, "В этом разделе пока пусто.");
     setMain(null);
   }
 
   let moreObserver = null;
-  function renderGrid() {
+  function renderGrid(list, head, emptyText) {
     const wrap = document.getElementById("gridwrap");
     if (!wrap) return;
-    const list = visibleProducts();
     const n = list.length;
+    const key = state.routeKey;
+    const shown = Math.min(n, state.shownBy[key] || PAGE);
     if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
-    if (!n) {
-      wrap.innerHTML = `<p class="empty-grid">${state.q.trim()
-        ? "Ничего не нашли. Попробуйте другое слово или артикул." : "В этом разделе пока пусто."}</p>`;
-      return;
-    }
-    const head = state.q.trim() ? `Найдено: ${n}` : `${n} ${plural(n, "товар", "товара", "товаров")}`;
-    wrap.innerHTML = `<p class="count-line">${head}</p><div class="grid">${list.slice(0, state.shown).map(card).join("")}</div>
-      ${n > state.shown ? '<div id="more" class="more" aria-hidden="true"></div>' : ""}`;
+    if (!n) { wrap.innerHTML = `<p class="empty-grid">${esc(emptyText || "Здесь пока пусто.")}</p>`; return; }
+    wrap.innerHTML = `<p class="count-line">${head || `${n} ${plural(n, "товар", "товара", "товаров")}`}</p>
+      <div class="grid">${list.slice(0, shown).map(card).join("")}</div>
+      ${n > shown ? '<div id="more" class="more" aria-hidden="true"></div>' : ""}`;
+    state.shownBy[key] = shown;
     const sentinel = document.getElementById("more");
     if (!sentinel || !("IntersectionObserver" in window)) return;
     moreObserver = new IntersectionObserver((entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
-      const from = state.shown;
-      state.shown = Math.min(n, state.shown + PAGE);
-      wrap.querySelector(".grid").insertAdjacentHTML("beforeend", list.slice(from, state.shown).map(card).join(""));
-      if (state.shown >= n) { moreObserver.disconnect(); sentinel.remove(); }
+      const from = state.shownBy[key];
+      const to = Math.min(n, from + PAGE);
+      state.shownBy[key] = to;
+      wrap.querySelector(".grid").insertAdjacentHTML("beforeend", list.slice(from, to).map(card).join(""));
+      if (to >= n) { moreObserver.disconnect(); sentinel.remove(); }
     }, { rootMargin: "800px 0px" });
     moreObserver.observe(sentinel);
   }
@@ -794,14 +827,14 @@
   }
 
   const actions = {
-    cat(t) {
+    sub(t) {
       haptic.tap();
-      state.cat = t.dataset.k || null; state.sub = null; state.q = ""; state.shown = PAGE;
+      state.catSub[t.dataset.c] = t.dataset.k || null;
+      delete state.shownBy[state.routeKey];
       render();
       const on = document.querySelector('.ring[aria-pressed="true"]');
       if (on) on.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
     },
-    sub(t) { haptic.tap(); state.sub = t.dataset.k || null; state.shown = PAGE; render(); },
     size(t) { haptic.tap(); state.picked[t.dataset.p] = t.dataset.v; rerenderKeepGallery(); },
     inc(t) { haptic.tap(); setQty(t.dataset.v, cartQty(t.dataset.v) + 1); rerenderKeepGallery(); },
     dec(t) {
@@ -839,15 +872,9 @@
     if (t.id === "q") {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
-        const was = !!state.q.trim();
-        state.q = t.value; state.shown = PAGE;
-        // Кольца и подкатегории перерисовываем только при входе/выходе из поиска — иначе поле теряет фокус.
-        if (was !== !!state.q.trim()) {
-          const pos = t.selectionStart;
-          render();
-          const q = document.getElementById("q");
-          if (q) { q.focus(); try { q.setSelectionRange(pos, pos); } catch (_) {} }
-        } else renderGrid();
+        state.q = t.value;
+        delete state.shownBy[state.routeKey];
+        renderHomeGrid();
       }, 140);
       return;
     }

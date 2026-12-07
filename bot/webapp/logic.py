@@ -8,12 +8,13 @@ from typing import Any
 from .. import keyboards as K
 from .. import texts as T
 from ..billz import BillzClient
-from ..catalog import Catalog, Group
+from ..catalog import Catalog, Group, short_key
 from ..config import Settings
 from ..db import Database
 from ..payments import PROVIDER_NAMES, create_payment_link
 from ..screens import cashback_for
 from ..services import CashbackCache, can_use_cashback, max_cashback, normalize_phone, pretty_phone
+from .subcats import split_by_type
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,14 @@ def catalog_payload(catalog: Catalog, settings: Settings) -> dict:
         ordered.append({"k": cat.key, "n": cat.name, "p": parent_key, "c": len(cat.groups)})
         for child in cat.children:
             walk(child, cat.key)
+        if not cat.children:
+            # своих подкатегорий в BILLZ нет — делим по типу товара из названия
+            names = {k: catalog.group_by_key[k].name for k in cat.groups if k in catalog.group_by_key}
+            for name, keys in (split_by_type(names) or {}).items():
+                sub_key = short_key(f"{cat.key}:{name}", 8)
+                ordered.append({"k": sub_key, "n": name, "p": cat.key, "c": len(keys), "auto": True})
+                for gkey in keys:
+                    cats_of_group.setdefault(gkey, []).append(sub_key)
 
     for root in catalog.roots:
         walk(root, None)

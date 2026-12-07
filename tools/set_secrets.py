@@ -1,0 +1,46 @@
+"""Спрашивает токен бота и ключ BILLZ и записывает их в .env (ввод не попадает в историю команд).
+
+Запуск из папки бота:  python -m tools.set_secrets
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ENV = ROOT / ".env"
+
+FIELDS = [
+    ("BOT_TOKEN", "Токен бота от @BotFather", re.compile(r"^\d{6,12}:[A-Za-z0-9_-]{30,}$")),
+    ("BILLZ_SECRET_TOKEN", "Секретный ключ BILLZ (Настройки → Компания → Ключи интеграции)", re.compile(r"^\S{16,}$")),
+]
+
+
+def ask(label: str, pattern: re.Pattern) -> str:
+    while True:
+        value = input(f"{label}: ").strip().strip('"').strip("'")
+        if pattern.match(value):
+            return value
+        print("  Похоже, вставилось не целиком или с лишними символами. Попробуйте ещё раз.")
+
+
+def main() -> int:
+    template = ENV.read_text() if ENV.exists() else (ROOT / ".env.example").read_text()
+    for key, label, pattern in FIELDS:
+        current = re.search(rf"^{key}=(.+)$", template, re.M)
+        if current and pattern.match(current.group(1).strip()):
+            continue
+        value = ask(label, pattern)
+        if re.search(rf"^{key}=.*$", template, re.M):
+            template = re.sub(rf"^{key}=.*$", f"{key}={value}", template, flags=re.M)
+        else:
+            template += f"\n{key}={value}\n"
+    ENV.write_text(template)
+    ENV.chmod(0o600)
+    print(f"✓ Ключи сохранены в {ENV}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

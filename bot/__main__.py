@@ -1,0 +1,86 @@
+"""Запуск: python -m bot"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.types import BotCommand
+
+from .app import create_dispatcher
+from .billz import BillzClient
+from .catalog import Catalog
+from .config import load_settings
+from .db import Database
+
+log = logging.getLogger("bot")
+
+
+async def _keep_catalog_fresh(catalog: Catalog) -> None:
+    """Фоново обновляет каталог, чтобы покупатели не ждали загрузку из BILLZ."""
+    while True:
+        try:
+            await catalog.refresh_locked()
+        except Exception:
+            log.exception("Каталог BILLZ пока недоступен, повторю через минуту")
+            await asyncio.sleep(60)
+            continue
+        await asyncio.sleep(max(60, catalog.ttl))
+
+
+async def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+    settings = load_settings()
+    if not settings.admin_chat_id:
+        log.warning("ADMIN_CHAT_ID не задан — новые заказы не будут приходить менеджерам. "
+                    "Узнать id чата: добавьте бота в группу и отправьте /id")
+
+    db = Database(settings.db_path)
+    billz = BillzClient(settings.billz_secret, settings.billz_base_url)
+    catalog = Catalog(
+        billz,
+        shop_ids=settings.shop_ids,
+        hide_out_of_stock=settings.hide_out_of_stock,
+        group_variations=settings.group_variations,
+        ttl=settings.catalog_ttl,
+    )
+
+    bot = Bot(
+        settings.bot_token,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True),
+    )
+    dp = create_dispatcher(settings=settings, db=db, billz=billz, catalog=catalog)
+
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Главное меню"),
+        BotCommand(command="catalog", description="Каталог"),
+        BotCommand(command="categories", description="Категории"),
+        BotCommand(command="cart", description="Корзина"),
+        BotCommand(command="orders", description="Мои заказы"),
+        BotCommand(command="support", description="Поддержка"),
+    ])
+
+    refresher = asyncio.create_task(_keep_catalog_fresh(catalog))
+    try:
+        await bot.delete_webhook(drop_pending_updates=False)
+        me = await bot.get_me()
+        log.info("Бот @%s запущен", me.username)
+        await dp.start_polling(bot)
+    finally:
+        refresher.cancel()
+        await billz.close()
+        db.close()
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and exc.code not in (None, 0):
+            raise

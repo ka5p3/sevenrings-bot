@@ -1,0 +1,15 @@
+[Unit]
+Description=Seven Rings — Telegram-магазин на BILLZ
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=shopbot
+WorkingDirectory=/opt/sevenrings-bot
+ExecStart=/opt/sevenrings-bot/.venv/bin/python -m bot
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

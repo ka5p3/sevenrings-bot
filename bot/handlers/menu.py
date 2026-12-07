@@ -1,0 +1,155 @@
+"""Старт, главное меню, поддержка, поиск."""
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+
+from .. import keyboards as K
+from .. import screens
+from .. import texts as T
+from ..billz import BillzClient
+from ..callbacks import NOOP, Menu
+from ..catalog import Catalog
+from ..config import Settings
+from ..db import Database
+from ..services import CashbackCache
+
+router = Router(name="menu")
+
+
+async def _leave_checkout(state: FSMContext) -> None:
+    if await state.get_state() is not None:
+        await state.set_state(None)
+        await state.update_data(co=None)
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext, db: Database, settings: Settings) -> None:
+    await _leave_checkout(state)
+    user = message.from_user
+    db.touch_user(user.id, user.full_name, user.username)
+    text = T.welcome(settings.shop_name, settings.shop_tagline, user.first_name or "")
+    if settings.welcome_photo:
+        try:
+            await message.answer_photo(settings.welcome_photo, caption=text, reply_markup=K.main_menu())
+            return
+        except Exception:  # noqa: BLE001 — битая картинка не должна ломать /start
+            pass
+    await message.answer(text, reply_markup=K.main_menu())
+
+
+# ---------------------------------------------------------------- каталог
+@router.message(F.text == T.BTN_CATALOG)
+@router.message(Command("catalog"))
+async def msg_catalog(message: Message, state: FSMContext, catalog: Catalog, db: Database, settings: Settings) -> None:
+    await _leave_checkout(state)
+    if await screens.catalog_ready(message, catalog):
+        await screens.open_card(message, catalog=catalog, db=db, settings=settings, state=state, scope="a")
+
+
+@router.message(F.text == T.BTN_CATEGORIES)
+@router.message(Command("categories"))
+async def msg_categories(message: Message, state: FSMContext, catalog: Catalog, db: Database,
+                         settings: Settings) -> None:
+    await _leave_checkout(state)
+    if await screens.catalog_ready(message, catalog):
+        await screens.open_categories(message, catalog=catalog, db=db, settings=settings, state=state)
+
+
+@router.message(F.text == T.BTN_CART)
+@router.message(Command("cart"))
+async def msg_cart(message: Message, state: FSMContext, catalog: Catalog, db: Database, settings: Settings) -> None:
+    await _leave_checkout(state)
+    if await screens.catalog_ready(message, catalog):
+        await screens.open_cart(message, catalog=catalog, db=db, settings=settings)
+
+
+@router.message(F.text == T.BTN_ORDERS)
+@router.message(Command("orders"))
+async def msg_orders(message: Message, state: FSMContext, db: Database, settings: Settings, billz: BillzClient,
+                     cashback_cache: CashbackCache) -> None:
+    await _leave_checkout(state)
+    await screens.open_orders(message, db=db, settings=settings, billz=billz, cashback_cache=cashback_cache)
+
+
+@router.message(F.text == T.BTN_SUPPORT)
+@router.message(Command("support"))
+async def msg_support(message: Message, state: FSMContext, settings: Settings) -> None:
+    await _leave_checkout(state)
+    await screens.open_support(message, settings)
+
+
+@router.message(F.text == T.BTN_SEARCH)
+async def msg_search(message: Message, state: FSMContext) -> None:
+    await _leave_checkout(state)
+    await message.answer(T.SEARCH_PROMPT)
+
+
+# ---------------------------------------------------------------- inline-переходы
+@router.callback_query(Menu.filter())
+async def cb_menu(cb: CallbackQuery, callback_data: Menu, state: FSMContext, catalog: Catalog, db: Database,
+                  settings: Settings, billz: BillzClient, cashback_cache: CashbackCache) -> None:
+    action = callback_data.a
+    if action == "contact":
+        await cb.bot.send_contact(
+            cb.from_user.id,
+            phone_number=settings.support_phone.replace(" ", ""),
+            first_name=settings.shop_name,
+            last_name="· поддержка",
+        )
+        await cb.answer()
+        return
+
+    await _leave_checkout(state)
+    if action == "support":
+        await screens.open_support(cb, settings)
+    elif action == "orders":
+        await screens.open_orders(cb, db=db, settings=settings, billz=billz, cashback_cache=cashback_cache)
+    elif await screens.catalog_ready(cb, catalog):
+        if action == "catalog":
+            await screens.open_card(cb, catalog=catalog, db=db, settings=settings, state=state, scope="a")
+        elif action == "categories":
+            await screens.open_categories(cb, catalog=catalog, db=db, settings=settings, state=state)
+        elif action == "cart":
+            await screens.open_cart(cb, catalog=catalog, db=db, settings=settings)
+    await cb.answer()
+
+
+@router.callback_query(F.data == NOOP)
+async def cb_noop(cb: CallbackQuery) -> None:
+    await cb.answer()
+
+
+@router.message(Command("id"))
+async def cmd_id(message: Message) -> None:
+    await message.answer(
+        f"chat_id: <code>{message.chat.id}</code>\nuser_id: <code>{message.from_user.id}</code>"
+    )
+
+
+# ---------------------------------------------------------------- поиск (любой текст вне оформления)
+search_router = Router(name="search")
+
+
+@search_router.message(StateFilter(None), F.text, ~F.text.startswith("/"))
+async def free_text_search(message: Message, state: FSMContext, catalog: Catalog, db: Database,
+                           settings: Settings) -> None:
+    query = message.text.strip()
+    if len(query) < 2:
+        await message.answer(T.SEARCH_PROMPT)
+        return
+    if not await screens.catalog_ready(message, catalog):
+        return
+    found = catalog.search(query)
+    if not found:
+        await message.answer(T.nothing_found(query), reply_markup=K.to_catalog())
+        return
+    await state.update_data(search=[g.key for g in found], search_q=query)
+    await screens.open_card(message, catalog=catalog, db=db, settings=settings, state=state, scope="q")
+
+
+@search_router.callback_query()
+async def stale_button(cb: CallbackQuery) -> None:
+    await cb.answer("Эта кнопка уже неактуальна — откройте раздел заново из меню 🙌")

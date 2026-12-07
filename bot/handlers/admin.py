@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 
 from aiogram import Bot, Router
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramMigrateToChat
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -19,29 +19,43 @@ from ..db import Database
 router = Router(name="admin")
 log = logging.getLogger(__name__)
 
+# Если обычную группу превратили в супергруппу, Telegram меняет её ID — запоминаем новый
+_migrated_chat: dict[int, int] = {}
+
+
+def admin_chat(settings: Settings) -> int | None:
+    if settings.admin_chat_id is None:
+        return None
+    return _migrated_chat.get(settings.admin_chat_id, settings.admin_chat_id)
+
 
 def _is_admin(user_id: int, chat_id: int | None, settings: Settings) -> bool:
     if settings.admin_ids:
         return user_id in settings.admin_ids
     # список админов не задан — доверяем всем участникам чата для заказов
-    return settings.admin_chat_id is not None and chat_id == settings.admin_chat_id
+    return settings.admin_chat_id is not None and chat_id in (settings.admin_chat_id, admin_chat(settings))
 
 
 async def post_order(bot: Bot, order: dict, db: Database, settings: Settings,
                      location: tuple[float, float] | None = None) -> None:
     """Отправляет новый заказ менеджерам."""
-    if not settings.admin_chat_id:
+    chat_id = admin_chat(settings)
+    if not chat_id:
         log.warning("ADMIN_CHAT_ID не задан — заказ №%s никуда не отправлен", order.get("id"))
         return
+    text = T.admin_order(order, db.get_user(order["tg_id"]), settings.currency, settings.pickup_address)
+    kb = K.admin_order(order, settings.push_orders)
     try:
-        msg = await bot.send_message(
-            settings.admin_chat_id,
-            T.admin_order(order, db.get_user(order["tg_id"]), settings.currency, settings.pickup_address),
-            reply_markup=K.admin_order(order, settings.push_orders),
-        )
+        try:
+            msg = await bot.send_message(chat_id, text, reply_markup=kb)
+        except TelegramMigrateToChat as err:
+            log.warning("Группа менеджеров стала супергруппой: %s → %s. Обновите ADMIN_CHAT_ID в deploy/settings.env",
+                        chat_id, err.migrate_to_chat_id)
+            _migrated_chat[settings.admin_chat_id] = chat_id = err.migrate_to_chat_id
+            msg = await bot.send_message(chat_id, text, reply_markup=kb)
         db.update_order(order["id"], admin_chat_id=msg.chat.id, admin_msg_id=msg.message_id)
         if location:
-            await bot.send_location(settings.admin_chat_id, latitude=location[0], longitude=location[1])
+            await bot.send_location(chat_id, latitude=location[0], longitude=location[1])
     except TelegramAPIError:
         log.exception("Не удалось отправить заказ №%s в чат менеджеров", order.get("id"))
 
@@ -172,7 +186,7 @@ async def bot_added_to_group(event: ChatMemberUpdated, settings: Settings) -> No
     try:
         await event.bot.send_message(
             event.chat.id,
-            T.group_connected(event.chat.title or "", event.chat.id, event.chat.id == settings.admin_chat_id),
+            T.group_connected(event.chat.title or "", event.chat.id, event.chat.id == admin_chat(settings)),
         )
     except TelegramAPIError:
         log.warning("Не удалось написать в группу %s", event.chat.id)

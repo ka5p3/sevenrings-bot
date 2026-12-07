@@ -35,6 +35,9 @@ def setup(tmp: Path, products=None, **over):
     from bot.app import create_dispatcher
     from bot.catalog import Catalog
     from bot.db import Database
+    from bot.handlers import admin
+
+    admin._migrated_chat.clear()
 
     from .fake_billz import SHOP, FakeBillz
     from .tg_emulator import FakeBot
@@ -360,5 +363,36 @@ def test_delivery_without_pickup(tmp_path):
         await user.press("Наличными")
         await user.press("Подтвердить заказ")
         assert db.get_order(1001)["delivery"] == "delivery"
+
+    asyncio.run(scenario())
+
+
+def test_order_survives_group_upgrade(tmp_path):
+    from aiogram.exceptions import TelegramMigrateToChat
+
+    from bot import texts as T
+
+    from .tg_emulator import Client, TgUser
+
+    async def scenario():
+        dp, bot, db, billz = setup(tmp_path, delivery_enabled=False)
+        original = bot.send_message
+
+        async def send_message(chat_id, text, reply_markup=None, **kw):
+            if chat_id == ADMIN_CHAT:
+                raise TelegramMigrateToChat("group upgraded", migrate_to_chat_id=-1009999)
+            return await original(chat_id, text, reply_markup=reply_markup)
+
+        bot.send_message = send_message
+        user = Client(dp, bot, TgUser(91, "Камила"), verbose=False)
+        await user.text(T.BTN_CATALOG)
+        await user.press("В корзину")
+        await user.text(T.BTN_CART)
+        await user.press("Оформить заказ")
+        await user.text("901234567")
+        await user.press("Наличными")
+        await user.press("Подтвердить заказ")
+        assert "Заказ №1001" in body(bot.last(-1009999))
+        assert db.get_order(1001)["admin_chat_id"] == -1009999
 
     asyncio.run(scenario())

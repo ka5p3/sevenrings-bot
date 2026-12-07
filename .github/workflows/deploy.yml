@@ -1,0 +1,52 @@
+# Установка и обновление бота на сервере одной кнопкой:
+# GitHub → Actions → «Установить бота на сервер» → Run workflow.
+# Нужны секреты репозитория (Settings → Secrets and variables → Actions):
+#   SERVER_PASSWORD     — пароль root сервера (Serverspace → сервер → Пароль)
+#   BOT_TOKEN           — токен бота от @BotFather
+#   BILLZ_SECRET_TOKEN  — ключ интеграции BILLZ
+name: Установить бота на сервер
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  SERVER_HOST: 89.31.30.169
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверка секретов
+        env:
+          SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BILLZ_SECRET_TOKEN: ${{ secrets.BILLZ_SECRET_TOKEN }}
+        run: |
+          missing=0
+          for name in SERVER_PASSWORD BOT_TOKEN BILLZ_SECRET_TOKEN; do
+            if [ -z "${!name}" ]; then echo "::error::Не задан секрет $name"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Установка на сервер
+        env:
+          SSHPASS: ${{ secrets.SERVER_PASSWORD }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BILLZ_SECRET_TOKEN: ${{ secrets.BILLZ_SECRET_TOKEN }}
+        run: |
+          sudo apt-get install -y -qq sshpass >/dev/null
+          # ключи передаются через stdin, а не в командной строке — их не видно в списке процессов
+          {
+            printf 'export BOT_TOKEN=%q\n' "$BOT_TOKEN"
+            printf 'export BILLZ_SECRET_TOKEN=%q\n' "$BILLZ_SECRET_TOKEN"
+            printf 'export BILLZ_CHECK_BRIEF=1\n'
+            cat deploy/install.sh
+          } | sshpass -e ssh -o StrictHostKeyChecking=accept-new -o PubkeyAuthentication=no \
+                -o ConnectTimeout=20 "root@${SERVER_HOST}" 'bash -s'

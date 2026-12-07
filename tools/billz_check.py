@@ -32,6 +32,17 @@ async def main() -> int:
         return 1
     shop_ids = tuple(x.strip() for x in os.getenv("BILLZ_SHOP_IDS", "").split(",") if x.strip())
     client = BillzClient(secret, os.getenv("BILLZ_BASE_URL", "https://api-admin.billz.ai"))
+    if os.getenv("BILLZ_CHECK_BRIEF") == "1":
+        try:
+            catalog = Catalog(client, shop_ids=shop_ids)
+            await catalog.refresh()
+            print(f"✓ BILLZ подключён: {len(catalog.groups)} карточек в наличии, {len(catalog.categories)} категорий")
+            return 0
+        except BillzError as err:
+            print(f"⚠️ BILLZ не принял ключ или запрос: HTTP {err.status}")
+            return 2
+        finally:
+            await client.close()
     try:
         line("Магазины и кассы  →  BILLZ_SHOP_IDS / BILLZ_ORDER_SHOP_ID / BILLZ_CASHBOX_ID")
         for shop in await client.get_shops():

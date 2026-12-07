@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import sys
@@ -26,12 +27,19 @@ def ask(label: str, pattern: re.Pattern) -> str:
 
 
 def main() -> int:
+    from_env = "--from-env" in sys.argv
     template = ENV.read_text() if ENV.exists() else (ROOT / ".env.example").read_text()
     for key, label, pattern in FIELDS:
         current = re.search(rf"^{key}=(.+)$", template, re.M)
-        if current and pattern.match(current.group(1).strip()):
+        if from_env:
+            value = os.environ.get(key, "").strip().strip('"').strip("'")
+            if not pattern.match(value):
+                print(f"⚠️ {key}: значение пустое или вставлено не целиком — проверьте секрет {key}.")
+                return 2
+        elif current and pattern.match(current.group(1).strip()):
             continue
-        value = ask(label, pattern)
+        else:
+            value = ask(label, pattern)
         if re.search(rf"^{key}=.*$", template, re.M):
             template = re.sub(rf"^{key}=.*$", f"{key}={value}", template, flags=re.M)
         else:

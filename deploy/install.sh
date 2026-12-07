@@ -7,8 +7,8 @@ REPO="${REPO:-https://github.com/ka5p3/sevenrings-bot.git}"
 DIR=/opt/sevenrings-bot
 
 echo "▸ Пакеты"
-apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip git >/dev/null
+apt-get -o DPkg::Lock::Timeout=600 update -qq
+DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -qq python3 python3-venv python3-pip git >/dev/null
 
 echo "▸ Код"
 id -u shopbot >/dev/null 2>&1 || useradd --system --home-dir "$DIR" --shell /usr/sbin/nologin shopbot
@@ -25,7 +25,10 @@ python3 -m venv "$DIR/.venv"
 "$DIR/.venv/bin/pip" install -q -r "$DIR/requirements.txt"
 mkdir -p "$DIR/data"
 
-if [ ! -f "$DIR/.env" ]; then
+if [ -n "${BOT_TOKEN:-}" ] && [ -n "${BILLZ_SECRET_TOKEN:-}" ]; then
+  echo "▸ Ключи (из секретов GitHub)"
+  (cd "$DIR" && .venv/bin/python -m tools.set_secrets --from-env)
+elif [ ! -f "$DIR/.env" ]; then
   echo "▸ Ключи"
   (cd "$DIR" && .venv/bin/python -m tools.set_secrets < /dev/tty)
 fi
@@ -33,7 +36,7 @@ chown -R shopbot:shopbot "$DIR"
 chmod 600 "$DIR/.env"
 
 echo "▸ Проверка BILLZ"
-(cd "$DIR" && sudo -u shopbot .venv/bin/python -m tools.billz_check) || echo "⚠️ BILLZ не ответил — проверьте ключ в $DIR/.env"
+(cd "$DIR" && sudo -u shopbot BILLZ_CHECK_BRIEF="${BILLZ_CHECK_BRIEF:-0}" .venv/bin/python -m tools.billz_check) || echo "⚠️ BILLZ не ответил — проверьте ключ в $DIR/.env"
 
 echo "▸ Автозапуск"
 cp "$DIR/deploy/sevenrings-bot.service" /etc/systemd/system/sevenrings-bot.service

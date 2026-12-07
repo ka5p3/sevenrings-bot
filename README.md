@@ -50,6 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/ka5p3/sevenrings-bot/main/deploy/in
 
 Логи бота: `journalctl -u sevenrings-bot -f`, перезапуск: `systemctl restart sevenrings-bot`.
 
+**Без терминала, кнопкой в GitHub.** Добавьте в репозиторий секреты (Settings → Secrets and variables → Actions): `SERVER_PASSWORD` — пароль root сервера, `BOT_TOKEN` — токен бота, `BILLZ_SECRET_TOKEN` — ключ BILLZ. Затем откройте Actions → «Установить бота на сервер» → Run workflow. Этой же кнопкой бот обновляется до последней версии кода. Адрес сервера задан в `.github/workflows/deploy.yml`.
+
 ## Оплата: что работает сейчас и что подключить потом
 
 - **Наличные** работают сразу.

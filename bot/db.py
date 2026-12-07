@@ -63,6 +63,9 @@ class Database:
         with self._lock, self._conn:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(users)")}
+            if "phone_verified" not in cols:  # миграция: номер, которым клиент поделился сам
+                self._conn.execute("ALTER TABLE users ADD COLUMN phone_verified INTEGER NOT NULL DEFAULT 0")
             # Номера заказов начинаются с 1001 — выглядит солиднее, чем «№1»
             self._conn.execute(
                 "INSERT INTO sqlite_sequence(name, seq) SELECT 'orders', ? "
@@ -99,7 +102,7 @@ class Database:
         return self._one("SELECT * FROM users WHERE tg_id = ?", (tg_id,))
 
     def update_user(self, tg_id: int, **fields: Any) -> None:
-        allowed = {"name", "phone", "billz_client_id"}
+        allowed = {"name", "phone", "billz_client_id", "phone_verified"}
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return

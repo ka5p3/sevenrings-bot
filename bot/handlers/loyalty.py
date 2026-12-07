@@ -93,7 +93,7 @@ async def reg_contact(message: Message, state: FSMContext, db: Database, setting
         await message.answer(T.BAD_PHONE)
         return
     uid = message.from_user.id
-    db.update_user(uid, phone=phone)
+    db.update_user(uid, phone=phone, phone_verified=1)
 
     try:
         existing = await billz.find_client_by_phone(phone)

@@ -1,0 +1,905 @@
+/* Seven Rings — мини-приложение магазина. Без сборки и зависимостей: один файл, ES2019. */
+(() => {
+  "use strict";
+
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const inTelegram = !!(tg && tg.initData);
+  const $app = document.getElementById("app");
+  const $tabs = document.getElementById("tabs");
+  const $fab = document.getElementById("fab");
+  const $toast = document.getElementById("toast");
+  const CART_KEY = "sr-cart-v1";
+  const FORM_KEY = "sr-form-v1";
+  const PAGE = 24;
+  const PAY = { payme: "Payme", click: "Click", cash: "Наличными", cashback: "Кэшбеком" };
+
+  const state = {
+    data: null,
+    loadedAt: 0,
+    byKey: new Map(),
+    variant: new Map(),
+    kids: new Map(),
+    me: null,
+    meLoading: false,
+    cart: loadJSON(CART_KEY, []).filter((l) => l && typeof l.v === "string" && l.q > 0),
+    form: Object.assign({ name: "", phone: "", address: "", comment: "", payment: "", delivery: "delivery", useCb: false },
+      loadJSON(FORM_KEY, {})),
+    errors: {},
+    cat: null,
+    sub: null,
+    q: "",
+    shown: PAGE,
+    picked: {},
+    pending: false,
+    lastOrder: null,
+    scroll: {},
+    restoring: false,
+    routeKey: "",
+  };
+  state.form.useCb = false;
+
+  // ------------------------------------------------------------ утилиты
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const nf = new Intl.NumberFormat("ru-RU");
+  const money = (n) => `${nf.format(Math.round(n || 0))} ${state.data ? esc(state.data.currency) : "сум"}`;
+  const plainMoney = (n) => `${nf.format(Math.round(n || 0)).replace(/\s/g, " ")} ${state.data ? state.data.currency : "сум"}`;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const digits = (s) => String(s || "").replace(/\D/g, "");
+
+  function plural(n, one, few, many) {
+    const a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return many;
+    if (b === 1) return one;
+    if (b >= 2 && b <= 4) return few;
+    return many;
+  }
+
+  function loadJSON(key, fallback) {
+    try { const v = JSON.parse(localStorage.getItem(key) || "null"); return v == null ? fallback : v; } catch (_) { return fallback; }
+  }
+  function saveJSON(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* приватный режим — живём без памяти */ }
+  }
+
+  function normPhone(raw) {
+    let d = digits(raw);
+    if (d.length === 9) d = "998" + d;
+    return d.length === 12 && d.startsWith("998") ? d : "";
+  }
+  function prettyPhone(raw) {
+    const d = normPhone(raw);
+    return d ? `+998 ${d.slice(3, 5)} ${d.slice(5, 8)} ${d.slice(8, 10)} ${d.slice(10)}` : String(raw || "");
+  }
+  const samePhone = (a, b) => !!normPhone(a) && normPhone(a) === normPhone(b);
+
+  function fmtDate(ts) {
+    try {
+      return new Date(ts * 1000).toLocaleString("ru-RU", {
+        day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tashkent",
+      });
+    } catch (_) { return new Date(ts * 1000).toLocaleString("ru-RU"); }
+  }
+
+  const supports = (ver) => !!(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(ver));
+  const haptic = {
+    tap() { if (supports("6.1")) try { tg.HapticFeedback.selectionChanged(); } catch (_) {} },
+    ok() { if (supports("6.1")) try { tg.HapticFeedback.notificationOccurred("success"); } catch (_) {} },
+    warn() { if (supports("6.1")) try { tg.HapticFeedback.notificationOccurred("warning"); } catch (_) {} },
+    err() { if (supports("6.1")) try { tg.HapticFeedback.notificationOccurred("error"); } catch (_) {} },
+  };
+
+  let toastTimer = 0;
+  function toast(msg) {
+    $toast.textContent = msg;
+    $toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $toast.hidden = true; }, 2600);
+  }
+
+  // ------------------------------------------------------------ API
+  async function api(path, body) {
+    const opts = { headers: { "X-Init-Data": (tg && tg.initData) || "" } };
+    if (body !== undefined) {
+      opts.method = "POST";
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    let res;
+    try { res = await fetch(path, opts); } catch (_) {
+      throw { status: 0, error: "network", message: "Нет связи. Проверьте интернет и попробуйте ещё раз" };
+    }
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* пустой ответ */ }
+    if (!res.ok) {
+      throw Object.assign({ status: res.status }, data || {}, {
+        message: (data && data.message) || "Что-то пошло не так. Попробуйте ещё раз",
+      });
+    }
+    return data;
+  }
+
+  async function loadCatalog() {
+    indexCatalog(await api("/api/catalog"));
+    state.loadedAt = Date.now();
+  }
+
+  async function refreshMe() {
+    if (!inTelegram) return null;
+    state.meLoading = true;
+    try { state.me = await api("/api/me"); prefillForm(); } catch (_) { /* профиль покажет, что данных нет */ }
+    state.meLoading = false;
+    return state.me;
+  }
+
+  function indexCatalog(data) {
+    state.data = data;
+    state.byKey.clear(); state.variant.clear(); state.kids.clear();
+    for (const c of data.categories) {
+      const parent = c.p || "";
+      if (!state.kids.has(parent)) state.kids.set(parent, []);
+      state.kids.get(parent).push(c);
+    }
+    for (const p of data.products) {
+      p.inStock = p.v.filter((v) => v.s > 0);
+      const pool = p.inStock.length ? p.inStock : p.v;
+      p.min = Math.min(...pool.map((v) => v.p));
+      p.max = Math.max(...pool.map((v) => v.p));
+      const cheapest = pool.find((v) => v.p === p.min);
+      p.old = cheapest && cheapest.o && cheapest.o > cheapest.p ? cheapest.o : 0;
+      p.search = `${p.n} ${p.v.map((v) => v.a || "").join(" ")}`.toLowerCase();
+      state.byKey.set(p.k, p);
+      for (const v of p.v) state.variant.set(v.k, { p, v });
+    }
+    for (const c of data.categories) {
+      const inCat = data.products.filter((p) => p.c.includes(c.k));
+      c.count = inCat.length;
+      const withPhoto = inCat.find((p) => p.i.length);
+      c.img = withPhoto ? withPhoto.i[0] : "";
+    }
+    if (state.cat && !data.categories.some((c) => c.k === state.cat)) { state.cat = null; state.sub = null; }
+    // Наличие могло уменьшиться — не даём держать в корзине больше, чем есть.
+    state.cart = state.cart.filter((l) => state.variant.has(l.v)).map((l) => {
+      const s = state.variant.get(l.v).v.s;
+      return s > 0 && l.q > s ? { v: l.v, q: s } : l;
+    });
+    saveCart();
+  }
+
+  // ------------------------------------------------------------ корзина и форма
+  function saveCart() { saveJSON(CART_KEY, state.cart); updateBadge(); }
+  const cartQty = (vk) => { const l = state.cart.find((x) => x.v === vk); return l ? l.q : 0; };
+  function setQty(vk, q) {
+    const hit = state.variant.get(vk);
+    const max = hit ? hit.v.s : 0;
+    q = Math.max(0, Math.min(q, max));
+    const i = state.cart.findIndex((x) => x.v === vk);
+    if (q <= 0) { if (i >= 0) state.cart.splice(i, 1); }
+    else if (i >= 0) state.cart[i].q = q;
+    else state.cart.push({ v: vk, q });
+    saveCart();
+  }
+  function cartLines() {
+    return state.cart.map((l) => {
+      const hit = state.variant.get(l.v);
+      return { v: l.v, q: l.q, p: hit && hit.p, x: hit && hit.v, ok: !!hit && hit.v.s > 0 };
+    }).filter((l) => l.p);
+  }
+  const okLines = () => cartLines().filter((l) => l.ok);
+  const subtotal = () => okLines().reduce((s, l) => s + l.x.p * l.q, 0);
+  function updateBadge() {
+    const n = state.cart.reduce((s, l) => s + l.q, 0);
+    const b = $tabs.querySelector(".count");
+    b.hidden = n === 0;
+    b.textContent = n > 99 ? "99+" : String(n);
+  }
+
+  function saveForm() {
+    const f = state.form;
+    saveJSON(FORM_KEY, { name: f.name, phone: f.phone, address: f.address, payment: f.payment, delivery: f.delivery });
+  }
+  let prefilled = false;
+  function prefillForm() {
+    const u = state.me && state.me.user;
+    if (!u) return;
+    if (!state.form.name && u.name) state.form.name = u.name;
+    // Подтверждённый номер подставляем один раз за сессию: он даёт кэшбек, но заказ может быть и на другой номер.
+    if (u.phone && (!state.form.phone || (u.phone_verified && !prefilled))) state.form.phone = u.phone;
+    prefilled = true;
+  }
+
+  function cashbackInfo() {
+    const me = state.me;
+    if (!me || !me.cashback.registered || !me.user.phone_verified) return null;
+    const balance = me.cashback.balance;
+    if (balance == null || balance <= 0) return null;
+    const pct = state.data.cb_pct == null ? 100 : state.data.cb_pct;
+    const limit = Math.floor((subtotal() * Math.max(0, Math.min(pct, 100))) / 100);
+    return { balance, usable: Math.max(0, Math.min(balance, limit)), samePhone: samePhone(state.form.phone, me.user.phone) };
+  }
+
+  // ------------------------------------------------------------ главная кнопка
+  let mainSpec = null;
+  function setMain(spec) { mainSpec = spec; paintMain(); }
+  function paintMain() {
+    const dark = document.documentElement.dataset.theme === "dark";
+    const spec = mainSpec;
+    if (inTelegram && tg.MainButton) {
+      const mb = tg.MainButton;
+      if (!spec) { mb.hideProgress(); mb.hide(); }
+      else {
+        mb.setParams({
+          text: spec.text, color: dark ? "#eceef2" : "#17181c", text_color: dark ? "#17181c" : "#ffffff",
+          is_active: !spec.progress, is_visible: true,
+        });
+        if (spec.progress) mb.showProgress(false); else mb.hideProgress();
+      }
+      $fab.hidden = true;
+      document.body.classList.remove("has-fab");
+      return;
+    }
+    $fab.hidden = !spec;
+    document.body.classList.toggle("has-fab", !!spec);
+    if (spec) { $fab.textContent = spec.progress ? "Отправляем…" : spec.text; $fab.disabled = !!spec.progress; }
+  }
+  function onMain() { if (mainSpec && !mainSpec.progress) mainSpec.onClick(); }
+
+  function applyTheme() {
+    const dark = tg && tg.colorScheme ? tg.colorScheme === "dark"
+      : window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    const bg = dark ? "#121317" : "#eef0f3";
+    if (supports("6.1")) {
+      try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch (_) {}
+    }
+    if (supports("7.10")) try { tg.setBottomBarColor(dark ? "#1c1d22" : "#ffffff"); } catch (_) {}
+    paintMain();
+  }
+
+  // ------------------------------------------------------------ навигация
+  function route() {
+    const h = (location.hash || "").replace(/^#/, "") || "home";
+    const i = h.indexOf("/");
+    return i < 0 ? { name: h, arg: "" } : { name: h.slice(0, i), arg: decodeURIComponent(h.slice(i + 1)) };
+  }
+  let depth = 0;
+  function go(hash, opts) {
+    state.scroll[state.routeKey] = window.scrollY;
+    if (opts && opts.replace) { history.replaceState(null, "", "#" + hash); render(); return; }
+    depth += 1;
+    location.hash = hash;
+  }
+  function back() {
+    haptic.tap();
+    state.scroll[state.routeKey] = window.scrollY;
+    if (depth > 0) { depth -= 1; state.restoring = true; history.back(); } else go("home", { replace: true });
+  }
+  window.addEventListener("hashchange", () => render());
+
+  const TAB_OF = { home: "home", p: "home", cart: "cart", checkout: "cart", profile: "profile", done: "profile" };
+  const WITH_TABS = new Set(["home", "cart", "profile"]);
+  const WITH_BACK = new Set(["p", "checkout"]);
+
+  function render() {
+    if (!state.data) return;
+    const r = route();
+    const key = `${r.name}/${r.arg}`;
+    const changed = key !== state.routeKey;
+    state.routeKey = key;
+    const views = { home: viewHome, p: viewProduct, cart: viewCart, checkout: viewCheckout, done: viewDone, profile: viewProfile };
+    const active = document.activeElement;
+    const focusId = !changed && active && active.id && $app.contains(active) ? active.id : "";
+    const caret = focusId && typeof active.selectionStart === "number" ? active.selectionStart : null;
+    (views[r.name] || viewHome)(r.arg);
+    if (state.routeKey !== key) return; // вид перенаправил на другой экран — тот уже отрисован
+    if (focusId) {
+      const el = document.getElementById(focusId);
+      if (el && el !== document.activeElement) {
+        el.focus({ preventScroll: true });
+        if (caret != null) try { el.setSelectionRange(caret, caret); } catch (_) { /* tel/number */ }
+      }
+    }
+
+    for (const b of $tabs.querySelectorAll("[data-tab]")) {
+      if (b.dataset.tab === TAB_OF[r.name]) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    }
+    document.body.classList.toggle("no-tabs", !WITH_TABS.has(r.name) && r.name in TAB_OF);
+    if (tg && supports("6.1")) { if (WITH_BACK.has(r.name)) tg.BackButton.show(); else tg.BackButton.hide(); }
+    if (changed) {
+      const y = state.restoring ? state.scroll[key] || 0 : 0;
+      state.restoring = false;
+      window.scrollTo(0, y);
+    }
+  }
+  const rerender = render;
+
+  // ------------------------------------------------------------ общие куски
+  const RINGS = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="5.25"/><circle cx="15" cy="12" r="5.25"/></svg>';
+  const blank = (cls) => `<span class="blank ${cls || ""}">${RINGS}</span>`;
+  const img = (src, alt, eager) => src
+    ? `<img src="${esc(src)}" alt="${esc(alt || "")}" ${eager ? "" : 'loading="lazy"'} decoding="async">`
+    : blank();
+  const discount = (price, old) => (old && old > price ? Math.round((1 - price / old) * 100) : 0);
+  const choiceWord = (p, n) => (/размер/i.test(p.vn || "")
+    ? plural(n, "размер", "размера", "размеров") : plural(n, "вариант", "варианта", "вариантов"));
+
+  function stepper(vk, q, max) {
+    return `<span class="stepper">
+      <button type="button" data-act="dec" data-v="${esc(vk)}" aria-label="Меньше">−</button>
+      <output aria-live="polite">${q}</output>
+      <button type="button" data-act="inc" data-v="${esc(vk)}" aria-label="Больше" ${q >= max ? "disabled" : ""}>+</button>
+    </span>`;
+  }
+
+  // ------------------------------------------------------------ каталог
+  function visibleProducts() {
+    const q = state.q.trim().toLowerCase();
+    if (q) return state.data.products.filter((p) => p.search.includes(q));
+    const key = state.sub || state.cat;
+    return key ? state.data.products.filter((p) => p.c.includes(key)) : state.data.products;
+  }
+
+  function card(p) {
+    const off = discount(p.min, p.old);
+    const n = p.inStock.length;
+    return `<a class="card" href="#p/${esc(p.k)}" data-go="p/${esc(p.k)}">
+      <span class="ph">${img(p.i[0], p.n)}${off >= 5 ? `<span class="badge">−${off}%</span>` : ""}</span>
+      <span class="nm">${esc(p.n)}</span>
+      <span class="price"><b>${p.max > p.min ? "от " : ""}${money(p.min)}</b>${p.old ? `<s>${money(p.old)}</s>` : ""}</span>
+      ${n > 1 && p.vn ? `<span class="sz">${n} ${choiceWord(p, n)}</span>` : ""}
+    </a>`;
+  }
+
+  function ring(key, name, src, on) {
+    const inner = key === null ? RINGS : src ? `<img src="${esc(src)}" alt="" decoding="async">` : `<span class="mono">${esc(name.slice(0, 1))}</span>`;
+    return `<button type="button" class="ring" data-act="cat" data-k="${esc(key || "")}" aria-pressed="${on}">
+      <span class="disc">${inner}</span><span class="lbl">${esc(name)}</span></button>`;
+  }
+  const pill = (key, name, on) =>
+    `<button type="button" class="pill" data-act="sub" data-k="${esc(key || "")}" aria-pressed="${on}">${esc(name)}</button>`;
+
+  function viewHome() {
+    const d = state.data;
+    const roots = state.kids.get("") || [];
+    const subs = state.cat ? state.kids.get(state.cat) || [] : [];
+    const searching = !!state.q.trim();
+    $app.innerHTML = `
+      <header class="top">
+        <h1 class="word">${esc(d.shop)}</h1>
+        ${d.tagline ? `<p class="tagline">${esc(d.tagline)}</p>` : ""}
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.25"/><path d="m15.25 15.25 4.5 4.5"/></svg>
+          <input id="q" type="search" placeholder="Название или артикул" value="${esc(state.q)}"
+                 enterkeyhint="search" autocomplete="off" aria-label="Поиск по каталогу">
+        </label>
+      </header>
+      <div class="rings${searching ? " dim" : ""}">${ring(null, "Все", "", !state.cat && !searching)}${roots
+        .map((c) => ring(c.k, c.n, c.img, state.cat === c.k && !searching)).join("")}</div>
+      ${subs.length && !searching ? `<div class="subs">${pill(null, "Все", !state.sub)}${subs
+        .map((c) => pill(c.k, c.n, state.sub === c.k)).join("")}</div>` : ""}
+      <div id="gridwrap"></div>`;
+    renderGrid();
+    setMain(null);
+  }
+
+  let moreObserver = null;
+  function renderGrid() {
+    const wrap = document.getElementById("gridwrap");
+    if (!wrap) return;
+    const list = visibleProducts();
+    const n = list.length;
+    if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
+    if (!n) {
+      wrap.innerHTML = `<p class="empty-grid">${state.q.trim()
+        ? "Ничего не нашли. Попробуйте другое слово или артикул." : "В этом разделе пока пусто."}</p>`;
+      return;
+    }
+    const head = state.q.trim() ? `Найдено: ${n}` : `${n} ${plural(n, "товар", "товара", "товаров")}`;
+    wrap.innerHTML = `<p class="count-line">${head}</p><div class="grid">${list.slice(0, state.shown).map(card).join("")}</div>
+      ${n > state.shown ? '<div id="more" class="more" aria-hidden="true"></div>' : ""}`;
+    const sentinel = document.getElementById("more");
+    if (!sentinel || !("IntersectionObserver" in window)) return;
+    moreObserver = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      const from = state.shown;
+      state.shown = Math.min(n, state.shown + PAGE);
+      wrap.querySelector(".grid").insertAdjacentHTML("beforeend", list.slice(from, state.shown).map(card).join(""));
+      if (state.shown >= n) { moreObserver.disconnect(); sentinel.remove(); }
+    }, { rootMargin: "800px 0px" });
+    moreObserver.observe(sentinel);
+  }
+
+  // ------------------------------------------------------------ товар
+  function pickedVariant(p) {
+    const saved = state.picked[p.k];
+    if (saved && state.variant.has(saved)) return state.variant.get(saved).v;
+    if (p.v.length === 1) return p.v[0];
+    return p.inStock.length === 1 ? p.inStock[0] : null;
+  }
+
+  function viewProduct(key) {
+    const p = state.byKey.get(key);
+    if (!p) {
+      $app.innerHTML = `<div class="empty">${RINGS}<h2>Товара больше нет в каталоге</h2>
+        <p>Возможно, его уже раскупили.</p><button type="button" class="btn" data-tab="home">Открыть каталог</button></div>`;
+      setMain(null);
+      return;
+    }
+    const v = pickedVariant(p);
+    const shown = v || p.inStock[0] || p.v[0];
+    const photos = (v && v.i) || p.i;
+    const multi = p.v.length > 1;
+    const vnNames = (p.vn || "").split(" · ");
+    const price = v ? v.p : p.min;
+    const old = v ? (v.o && v.o > v.p ? v.o : 0) : p.old;
+    const off = discount(price, old);
+    const inCart = v ? cartQty(v.k) : 0;
+    const attrs = (shown.t || []).filter(([n]) => !vnNames.includes(n));
+    if (shown.a && (v || !multi)) attrs.push(["Артикул", shown.a]); // у кольца без размера артикула ещё нет
+    const desc = (p.d || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
+
+    let stock = "";
+    if (v) stock = v.s <= 0 ? "Нет в наличии" : v.s <= 3 ? `Осталось ${v.s} шт.` : "В наличии";
+    else if (!p.inStock.length) stock = "Нет в наличии";
+
+    $app.innerHTML = `
+      <div class="gallery" aria-label="Фото">${photos.length
+        ? photos.map((src, i) => `<div class="slide">${img(src, p.n, i === 0)}</div>`).join("")
+        : `<div class="slide blank-slide">${blank("big")}</div>`}</div>
+      ${photos.length > 1 ? `<div class="dots" aria-hidden="true">${photos.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</div>` : ""}
+      <section class="pbody">
+        <h1 class="pname">${esc(p.n)}</h1>
+        <div class="pprice"><b>${!v && p.max > p.min ? "от " : ""}${money(price)}</b>${old ? `<s>${money(old)}</s>` : ""}${off >= 5 ? `<span class="badge">−${off}%</span>` : ""}</div>
+        ${multi ? `<p class="label" id="pick-label">${esc(p.vn || "Вариант")}</p>
+          <div class="sizes" id="sizes">${p.v.map((x) => `<button type="button" class="size${x.s > 0 ? "" : " out"}" data-act="size"
+              data-p="${esc(p.k)}" data-v="${esc(x.k)}" aria-pressed="${!!v && v.k === x.k}" ${x.s > 0 ? "" : "disabled"}>${esc(x.l || "—")}</button>`).join("")}</div>` : ""}
+        ${stock ? `<p class="stock">${stock}</p>` : ""}
+        ${inCart ? `<div class="incart"><span>В корзине</span>${stepper(v.k, inCart, v.s)}</div>` : ""}
+        ${attrs.length ? `<dl class="attrs">${attrs.map(([n, val]) => `<dt>${esc(n)}</dt><dd>${esc(val)}</dd>`).join("")}</dl>` : ""}
+        ${desc ? `<p class="desc">${esc(desc)}</p>` : ""}
+      </section>`;
+
+    if (!p.inStock.length || (v && v.s <= 0)) setMain(null);
+    else if (!v) {
+      setMain({ text: `Выберите ${(p.vn || "вариант").split(" · ")[0].toLowerCase()}`, onClick: () => {
+        haptic.warn();
+        const box = document.getElementById("sizes");
+        if (box) { box.scrollIntoView({ block: "center", behavior: "smooth" }); box.classList.remove("nudge"); void box.offsetWidth; box.classList.add("nudge"); }
+      } });
+    } else if (inCart) setMain({ text: "Перейти в корзину", onClick: () => go("cart", { replace: true }) });
+    else {
+      setMain({ text: "Добавить в корзину", onClick: () => {
+        setQty(v.k, 1);
+        haptic.ok();
+        toast("Добавлено в корзину");
+        rerenderKeepGallery();
+      } });
+    }
+  }
+
+  function rerenderKeepGallery() {
+    const g = document.querySelector(".gallery");
+    const x = g ? g.scrollLeft : 0;
+    render();
+    const g2 = document.querySelector(".gallery");
+    if (g2 && x) { g2.scrollLeft = x; syncDots(g2); }
+  }
+
+  function syncDots(g) {
+    const dots = document.querySelectorAll(".dots i");
+    if (!dots.length) return;
+    const i = Math.round(g.scrollLeft / Math.max(1, g.clientWidth));
+    dots.forEach((d, j) => d.classList.toggle("on", j === i));
+  }
+  document.addEventListener("scroll", (e) => {
+    if (e.target && e.target.classList && e.target.classList.contains("gallery")) syncDots(e.target);
+  }, true);
+
+  // ------------------------------------------------------------ корзина
+  function viewCart() {
+    const lines = cartLines();
+    if (!lines.length) {
+      $app.innerHTML = `<div class="empty">${RINGS}<h2>В корзине пока пусто</h2>
+        <p>Выберите украшения или одежду в каталоге — они появятся здесь.</p>
+        <button type="button" class="btn" data-tab="home">Открыть каталог</button></div>`;
+      setMain(null);
+      return;
+    }
+    const ok = lines.filter((l) => l.ok);
+    const count = ok.reduce((s, l) => s + l.q, 0);
+    const sum = subtotal();
+    $app.innerHTML = `
+      <h1 class="h1">Корзина</h1>
+      <p class="sub">${count} ${plural(count, "товар", "товара", "товаров")}</p>
+      <div class="lines">${lines.map((l) => `
+        <div class="line${l.ok ? "" : " off"}">
+          <a class="th" href="#p/${esc(l.p.k)}" data-go="p/${esc(l.p.k)}">${img((l.x.i || l.p.i)[0], l.p.n)}</a>
+          <div class="info">
+            <a class="nm" href="#p/${esc(l.p.k)}" data-go="p/${esc(l.p.k)}">${esc(l.p.n)}</a>
+            ${l.x.l ? `<span class="vr">${esc((l.p.vn || "Вариант").split(" · ")[0])}: ${esc(l.x.l)}</span>` : ""}
+            ${l.ok ? "" : '<span class="vr warn">Закончился — в заказ не попадёт</span>'}
+            <div class="row">${l.ok
+              ? `<b>${money(l.x.p * l.q)}</b>${stepper(l.v, l.q, l.x.s)}`
+              : `<span></span><button type="button" class="linkish" data-act="remove" data-v="${esc(l.v)}">Убрать</button>`}</div>
+          </div>
+        </div>`).join("")}
+      </div>
+      <div class="totals"><div class="big"><span>Итого</span><span>${money(sum)}</span></div></div>`;
+    setMain(ok.length ? { text: `Оформить на ${plainMoney(sum)}`, onClick: () => go("checkout") } : null);
+  }
+
+  // ------------------------------------------------------------ оформление
+  function field(id, label, value, opts) {
+    const o = opts || {};
+    const err = state.errors[id];
+    const tag = o.area
+      ? `<textarea id="f-${id}" data-f="${id}" rows="${o.rows || 2}" placeholder="${esc(o.ph || "")}" maxlength="300">${esc(value)}</textarea>`
+      : `<input id="f-${id}" data-f="${id}" value="${esc(value)}" placeholder="${esc(o.ph || "")}" ${o.attrs || ""}>`;
+    return `<label class="field${err ? " bad" : ""}"><span>${esc(label)}</span>${tag}${err ? `<div class="err">${esc(err)}</div>` : ""}</label>`;
+  }
+  const opt = (act, value, on, title, hint) =>
+    `<button type="button" class="opt" role="radio" data-act="${act}" data-val="${value}" aria-checked="${on}">
+      <span class="dot"></span><span class="t">${esc(title)}${hint ? `<small>${esc(hint)}</small>` : ""}</span></button>`;
+
+  function viewCheckout() {
+    if (!okLines().length) { go("cart", { replace: true }); return; }
+    const d = state.data, f = state.form, me = state.me;
+    if (!d.delivery) f.delivery = "pickup";
+    else if (!d.pickup) f.delivery = "delivery";
+    const sum = subtotal();
+    const cb = cashbackInfo();
+    const useCb = !!(cb && cb.samePhone && f.useCb && cb.usable > 0);
+    const cbAmount = useCb ? cb.usable : 0;
+    const total = sum - cbAmount;
+    const verified = !!(me && me.user.phone_verified && samePhone(f.phone, me.user.phone));
+    const canShare = inTelegram && supports("6.9");
+
+    let cbBlock = "";
+    if (cb && cb.samePhone) {
+      cbBlock = `<div class="group"><button type="button" class="opt" role="switch" data-act="cb" aria-checked="${useCb}">
+        <span class="t">Списать кэшбек<small>На счёте ${money(cb.balance)}${cb.usable < cb.balance ? `, к этому заказу — до ${money(cb.usable)}` : ""}</small></span>
+        <span class="switch"></span></button></div>`;
+    } else if (cb && !cb.samePhone) {
+      cbBlock = `<p class="note">Кэшбек списывается только с подтверждённого номера ${esc(me.user.phone)}.</p>`;
+    }
+
+    $app.innerHTML = `
+      <h1 class="h1">Оформление</h1>
+      <div class="group">
+        <h2>Получатель</h2>
+        ${field("name", "Имя", f.name, { ph: "Как к вам обращаться", attrs: 'autocomplete="name" maxlength="60"' })}
+        ${field("phone", "Телефон", f.phone, { ph: "+998 90 123 45 67", attrs: 'type="tel" inputmode="tel" autocomplete="tel"' })}
+        ${verified ? '<p class="ok-line">Номер подтверждён в Telegram</p>'
+          : canShare ? '<button type="button" class="btn ghost share" data-act="share">Взять номер из Telegram</button>' : ""}
+      </div>
+      <div class="group">
+        <h2>Получение</h2>
+        ${d.delivery && d.pickup ? opt("delivery", "delivery", f.delivery === "delivery", "Доставка") +
+          opt("delivery", "pickup", f.delivery === "pickup", "Самовывоз", d.pickup_address || "") : ""}
+        ${f.delivery === "delivery" ? field("address", "Адрес доставки", f.address, { area: true, ph: "Район, улица, дом, ориентир" }) : ""}
+        ${field("comment", "Комментарий", f.comment, { area: true, rows: 1, ph: "Удобное время, подъезд, пожелания" })}
+      </div>
+      <div class="group" role="radiogroup" aria-label="Оплата">
+        <h2>Оплата</h2>
+        ${state.errors.payment ? `<div class="err">${esc(state.errors.payment)}</div>` : ""}
+        ${opt("pay", "payme", f.payment === "payme", "Payme", "Ссылка на оплату придёт в чат")}
+        ${opt("pay", "click", f.payment === "click", "Click", "Ссылка на оплату придёт в чат")}
+        ${opt("pay", "cash", f.payment === "cash", "Наличными", f.delivery === "pickup" ? "При получении в магазине" : "Курьеру при получении")}
+      </div>
+      ${cbBlock}
+      <div class="totals">
+        <div><span>Товары</span><span>${money(sum)}</span></div>
+        ${cbAmount ? `<div><span>Кэшбек</span><span>−${money(cbAmount)}</span></div>` : ""}
+        <div class="big"><span>К оплате</span><span>${money(total)}</span></div>
+      </div>
+      <p class="note">После заказа менеджер свяжется с вами, чтобы подтвердить наличие и доставку.</p>`;
+
+    const text = total <= 0 ? "Оплатить кэшбеком" : `Заказать за ${plainMoney(total)}`;
+    state.phoneSig = verified;
+    setMain({ text, progress: state.pending, onClick: submitOrder });
+  }
+
+  function validate() {
+    const f = state.form, e = {};
+    if (!normPhone(f.phone)) e.phone = "Нужен номер в формате +998 90 123 45 67";
+    if (f.delivery === "delivery" && f.address.trim().length < 5) e.address = "Напишите район, улицу и дом";
+    const cb = cashbackInfo();
+    const coveredByCb = cb && cb.samePhone && f.useCb && cb.usable >= subtotal();
+    if (!coveredByCb && !PAY[f.payment]) e.payment = "Выберите способ оплаты";
+    return e;
+  }
+
+  async function submitOrder() {
+    if (!inTelegram) { toast("Откройте магазин в Telegram, чтобы оформить заказ"); return; }
+    state.errors = validate();
+    if (Object.keys(state.errors).length) {
+      haptic.err();
+      render();
+      const first = document.querySelector(".field.bad, .err");
+      if (first) first.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
+    const f = state.form;
+    const items = okLines().map((l) => ({ v: l.v, q: l.q }));
+    const cb = cashbackInfo();
+    state.pending = true;
+    render();
+    try {
+      const res = await api("/api/order", {
+        items, name: f.name.trim(), phone: f.phone, delivery: f.delivery, address: f.address.trim(),
+        comment: f.comment.trim(), payment: f.payment || "cash", use_cashback: !!(cb && cb.samePhone && f.useCb),
+      });
+      state.cart = state.cart.filter((l) => !items.some((i) => i.v === l.v));
+      saveCart();
+      state.lastOrder = res;
+      f.comment = ""; f.useCb = false;
+      saveForm();
+      haptic.ok();
+      state.pending = false;
+      go(`done/${res.order_id}`, { replace: true });
+      refreshMe();
+    } catch (err) {
+      state.pending = false;
+      haptic.err();
+      if (err.error === "items_changed") {
+        try { await loadCatalog(); } catch (_) { /* покажем то, что есть */ }
+        toast(err.message);
+        go("cart", { replace: true });
+        return;
+      }
+      if (err.error === "bad_phone") state.errors.phone = err.message;
+      else if (err.error === "bad_address") state.errors.address = err.message;
+      else if (err.error === "bad_payment") state.errors.payment = err.message;
+      else toast(err.message);
+      if (err.error === "cashback_unavailable") { f.useCb = false; refreshMe().then(() => route().name === "checkout" && render()); }
+      render();
+    }
+  }
+
+  function shareContact() {
+    if (!inTelegram || !supports("6.9")) { toast("Обновите Telegram, чтобы поделиться номером"); return; }
+    tg.requestContact((sent, resp) => {
+      if (!sent) return;
+      try {
+        const ph = resp && resp.responseUnsafe && resp.responseUnsafe.contact && resp.responseUnsafe.contact.phone_number;
+        if (ph) { state.form.phone = prettyPhone(ph); saveForm(); render(); }
+      } catch (_) { /* старые клиенты не возвращают контакт — дождёмся бота */ }
+      waitVerified();
+    });
+  }
+  async function waitVerified() {
+    // Бот получает контакт отдельным сообщением; ждём, пока он отметит номер подтверждённым.
+    for (let i = 0; i < 8; i += 1) {
+      await sleep(700 + i * 300);
+      await refreshMe();
+      if (state.me && state.me.user.phone_verified) {
+        state.form.phone = state.me.user.phone;
+        saveForm();
+        haptic.ok();
+        toast("Номер подтверждён");
+        render();
+        return;
+      }
+    }
+    render();
+  }
+
+  // ------------------------------------------------------------ заказ принят
+  function viewDone(id) {
+    const res = state.lastOrder && String(state.lastOrder.order_id) === id ? state.lastOrder : null;
+    const payUrl = res && res.payment_url;
+    $app.innerHTML = `
+      <section class="done">
+        <svg viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="track" cx="60" cy="60" r="54" fill="none" stroke-width="1.5"/>
+          <circle class="arc" cx="60" cy="60" r="54" fill="none" stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 60 60)"/>
+          <text x="60" y="66" text-anchor="middle" class="no">№${esc(id)}</text>
+        </svg>
+        <h2>Заказ принят</h2>
+        <p>${res && res.payment === "cashback" ? "Заказ полностью оплачен кэшбеком. " : ""}Менеджер свяжется с вами, чтобы подтвердить заказ и доставку. Статус можно смотреть в профиле.</p>
+        <div class="stack">
+          <button type="button" class="btn" data-tab="profile">Мои заказы</button>
+          <button type="button" class="btn ghost" data-tab="home">Вернуться в каталог</button>
+        </div>
+      </section>`;
+    setMain(payUrl ? { text: `Оплатить через ${PAY[res.payment] || "Payme"}`, onClick: () => tg.openLink(payUrl) } : null);
+  }
+
+  // ------------------------------------------------------------ профиль
+  function viewProfile() {
+    const me = state.me;
+    const d = state.data;
+    const u = me && me.user;
+    if (inTelegram && !me && !state.meLoading) refreshMe().then(() => route().name === "profile" && render());
+    const hello = u ? u.first_name || u.name : "Профиль";
+
+    let cash;
+    if (!inTelegram) {
+      cash = '<div class="cash"><p class="full muted">Откройте магазин в Telegram, чтобы видеть кэшбек и свои заказы.</p></div>';
+    } else if (!me) {
+      cash = `<div class="cash"><div class="full loading-inline">${RINGS}</div></div>`;
+    } else if (!u.phone_verified) {
+      cash = `<div class="cash"><div class="full">
+        <h2>Кэшбек</h2>
+        <p class="muted">Поделитесь номером из Telegram, и мы покажем баланс кэшбека в Seven Rings.</p>
+        <button type="button" class="btn wide" data-act="share">Поделиться номером</button></div></div>`;
+    } else if (me.cashback.registered) {
+      const bal = me.cashback.balance;
+      cash = `<div class="cash">
+        <span class="v">${bal == null ? "—" : money(bal)}</span>
+        <span class="k">${bal == null ? "Баланс сейчас не загрузился. Загляните чуть позже." : "Кэшбек на счёте. Можно списать при оформлении заказа."}</span>
+        ${RINGS}</div>`;
+    } else {
+      cash = `<div class="cash"><div class="full">
+        <h2>Программа лояльности</h2>
+        <p class="muted">Получайте кэшбек с покупок и оплачивайте им следующие заказы.</p>
+        <div class="form">
+          <input id="r-first" placeholder="Имя" autocomplete="given-name" maxlength="40" value="${esc(u.first_name || "")}">
+          <input id="r-last" placeholder="Фамилия" autocomplete="family-name" maxlength="40" value="${esc(u.last_name || "")}">
+          <button type="button" class="btn wide" data-act="register">Вступить в программу</button>
+        </div></div></div>`;
+    }
+
+    const orders = me ? me.orders : [];
+    const ordersHtml = !me ? "" : orders.length ? `<div class="orders">${orders.map((o) => `
+      <details class="order">
+        <summary><span class="no">Заказ №${o.id}</span><span class="when">${fmtDate(o.created)}</span>
+          <span class="st${o.status === "done" ? " done" : ""}">${esc(o.status_label)}</span></summary>
+        <ul>
+          ${o.items.map((it) => `<li><span>${esc(it.n)}${it.l ? `, ${esc(it.l)}` : ""}${it.q > 1 ? ` × ${it.q}` : ""}</span><span>${money(it.p * it.q)}</span></li>`).join("")}
+          ${o.cashback ? `<li class="muted"><span>Кэшбек</span><span>−${money(o.cashback)}</span></li>` : ""}
+          <li class="sum"><span>Итого</span><span>${money(o.total)}</span></li>
+          <li class="muted"><span>Оплата</span><span>${esc(PAY[o.payment] || o.payment)}</span></li>
+          ${o.address ? `<li class="muted"><span>Адрес</span><span>${esc(o.address)}</span></li>` : ""}
+        </ul>
+      </details>`).join("")}</div>` : '<p class="sub">Заказов пока нет.</p>';
+
+    const s = d.support || {};
+    $app.innerHTML = `
+      <header class="hello"><h1>${esc(hello)}</h1>${u && u.phone ? `<p>${esc(u.phone)}</p>` : ""}</header>
+      ${cash}
+      ${me ? `<h2 class="section-h">Мои заказы</h2>${ordersHtml}` : ""}
+      <h2 class="section-h">Поддержка</h2>
+      <div class="rows">
+        ${s.url ? `<button type="button" data-act="support">Написать в Telegram<small>${esc(s.username)}</small></button>` : ""}
+        ${s.phone ? `<a href="tel:+${digits(s.phone)}">Позвонить<small>${esc(prettyPhone(s.phone))}</small></a>` : ""}
+      </div>`;
+    setMain(null);
+  }
+
+  async function register(btn) {
+    const first = (document.getElementById("r-first").value || "").trim();
+    const last = (document.getElementById("r-last").value || "").trim();
+    if (first.length < 2) { haptic.err(); toast("Напишите имя"); document.getElementById("r-first").focus(); return; }
+    btn.disabled = true;
+    btn.textContent = "Регистрируем…";
+    try {
+      state.me = await api("/api/register", { first_name: first, last_name: last });
+      haptic.ok();
+      toast("Готово, вы в программе лояльности");
+    } catch (err) {
+      haptic.err();
+      toast(err.message);
+    }
+    render();
+  }
+
+  // ------------------------------------------------------------ события
+  function goTab(name) {
+    haptic.tap();
+    if (route().name === name) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    go(name, { replace: true });
+  }
+
+  const actions = {
+    cat(t) {
+      haptic.tap();
+      state.cat = t.dataset.k || null; state.sub = null; state.q = ""; state.shown = PAGE;
+      render();
+      const on = document.querySelector('.ring[aria-pressed="true"]');
+      if (on) on.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+    },
+    sub(t) { haptic.tap(); state.sub = t.dataset.k || null; state.shown = PAGE; render(); },
+    size(t) { haptic.tap(); state.picked[t.dataset.p] = t.dataset.v; rerenderKeepGallery(); },
+    inc(t) { haptic.tap(); setQty(t.dataset.v, cartQty(t.dataset.v) + 1); rerenderKeepGallery(); },
+    dec(t) {
+      haptic.tap();
+      const q = cartQty(t.dataset.v) - 1;
+      setQty(t.dataset.v, q);
+      if (q <= 0) toast("Убрали из корзины");
+      rerenderKeepGallery();
+    },
+    remove(t) { haptic.tap(); state.cart = state.cart.filter((l) => l.v !== t.dataset.v); saveCart(); render(); },
+    pay(t) { haptic.tap(); state.form.payment = t.dataset.val; delete state.errors.payment; saveForm(); render(); },
+    delivery(t) { haptic.tap(); state.form.delivery = t.dataset.val; saveForm(); render(); },
+    cb() { haptic.tap(); state.form.useCb = !state.form.useCb; delete state.errors.payment; render(); },
+    share() { shareContact(); },
+    register(t) { register(t); },
+    support() {
+      const url = state.data.support.url;
+      if (inTelegram && /^https:\/\/t\.me\//.test(url)) tg.openTelegramLink(url); else window.open(url, "_blank", "noopener");
+    },
+    reload() { boot(); },
+  };
+
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-go],[data-tab],[data-act]");
+    if (!t || t.disabled) return;
+    if (t.dataset.go) { e.preventDefault(); haptic.tap(); go(t.dataset.go); return; }
+    if (t.dataset.tab) { e.preventDefault(); goTab(t.dataset.tab); return; }
+    const fn = actions[t.dataset.act];
+    if (fn) { e.preventDefault(); fn(t, e); }
+  });
+
+  let searchTimer = 0;
+  document.addEventListener("input", (e) => {
+    const t = e.target;
+    if (t.id === "q") {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        const was = !!state.q.trim();
+        state.q = t.value; state.shown = PAGE;
+        // Кольца и подкатегории перерисовываем только при входе/выходе из поиска — иначе поле теряет фокус.
+        if (was !== !!state.q.trim()) {
+          const pos = t.selectionStart;
+          render();
+          const q = document.getElementById("q");
+          if (q) { q.focus(); try { q.setSelectionRange(pos, pos); } catch (_) {} }
+        } else renderGrid();
+      }, 140);
+      return;
+    }
+    if (t.dataset && t.dataset.f) {
+      state.form[t.dataset.f] = t.value;
+      if (state.errors[t.dataset.f]) {
+        delete state.errors[t.dataset.f];
+        const box = t.closest(".field");
+        if (box) { box.classList.remove("bad"); const er = box.querySelector(".err"); if (er) er.remove(); }
+      }
+      saveForm(); // кэшбек по смене номера пересчитываем на change, чтобы не мешать вводу
+    }
+  });
+  document.addEventListener("change", (e) => {
+    if (!(e.target.dataset && e.target.dataset.f === "phone" && route().name === "checkout")) return;
+    const me = state.me;
+    const verified = !!(me && me.user.phone_verified && samePhone(state.form.phone, me.user.phone));
+    if (verified !== state.phoneSig) render();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.id === "q") e.target.blur();
+  });
+
+  $fab.addEventListener("click", onMain);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.data && Date.now() - state.loadedAt > 10 * 60 * 1000) {
+      loadCatalog().then(() => { if (route().name !== "checkout") render(); }).catch(() => {});
+    }
+  });
+
+  // ------------------------------------------------------------ старт
+  async function boot() {
+    $app.innerHTML = `<div class="loading">${RINGS}<p>Открываем витрину…</p></div>`;
+    try {
+      await loadCatalog();
+    } catch (err) {
+      $app.innerHTML = `<div class="empty">${RINGS}<h2>Витрина не загрузилась</h2><p>${esc(err.message)}</p>
+        <button type="button" class="btn" data-act="reload">Повторить</button></div>`;
+      setMain(null);
+      return;
+    }
+    updateBadge();
+    render();
+    refreshMe().then(() => { if (["profile", "checkout"].includes(route().name)) render(); });
+  }
+
+  if (tg) {
+    try { tg.ready(); tg.expand(); } catch (_) {}
+    if (supports("7.7")) try { tg.disableVerticalSwipes(); } catch (_) {}
+    try { tg.onEvent("themeChanged", applyTheme); } catch (_) {}
+    if (supports("6.1")) try { tg.BackButton.onClick(back); } catch (_) {}
+    try { tg.MainButton.onClick(onMain); } catch (_) {}
+  }
+  applyTheme();
+  updateBadge();
+  boot();
+})();

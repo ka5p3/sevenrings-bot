@@ -14,7 +14,7 @@ from ..callbacks import NOOP, Menu
 from ..catalog import Catalog
 from ..config import Settings
 from ..db import Database
-from ..services import CashbackCache
+from ..services import CashbackCache, normalize_phone, remember_phone
 
 router = Router(name="menu")
 router.message.filter(F.chat.type == "private")
@@ -31,6 +31,16 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, settings:
     await _leave_checkout(state)
     user = message.from_user
     db.touch_user(user.id, user.full_name, user.username)
+    if settings.webapp_url:
+        text = T.welcome_webapp(settings.shop_name, settings.shop_tagline, user.first_name or "")
+        if settings.welcome_photo:
+            try:
+                await message.answer_photo(settings.welcome_photo, caption=text, reply_markup=K.open_shop())
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        await message.answer(text, reply_markup=K.open_shop())
+        return
     text = T.welcome(settings.shop_name, settings.shop_tagline, user.first_name or "")
     if settings.welcome_photo:
         try:
@@ -116,6 +126,21 @@ async def cb_menu(cb: CallbackQuery, callback_data: Menu, state: FSMContext, cat
         elif action == "cart":
             await screens.open_cart(cb, catalog=catalog, db=db, settings=settings)
     await cb.answer()
+
+
+@router.message(StateFilter(None), F.contact)
+async def shared_contact(message: Message, db: Database) -> None:
+    """Номер, которым клиент поделился из мини-приложения (кнопка «Поделиться номером»)."""
+    contact = message.contact
+    if contact.user_id != message.from_user.id:
+        return
+    digits = "".join(ch for ch in contact.phone_number if ch.isdigit())
+    phone = normalize_phone(contact.phone_number) or ("+" + digits if len(digits) >= 10 else None)
+    if not phone:
+        return
+    db.touch_user(message.from_user.id, message.from_user.full_name, message.from_user.username)
+    remember_phone(db, message.from_user.id, phone, verified=True)
+    await message.answer(T.PHONE_SAVED, reply_markup=K.main_menu())
 
 
 @router.callback_query(F.data == NOOP)

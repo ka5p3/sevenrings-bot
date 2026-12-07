@@ -19,7 +19,8 @@ from ..config import Settings
 from ..db import Database
 from ..payments import PROVIDER_NAMES, create_payment_link
 from ..services import (
-    CashbackCache, cart_lines, cart_total, max_cashback, normalize_phone, order_items, pretty_phone,
+    CashbackCache, can_use_cashback, cart_lines, cart_total, max_cashback, normalize_phone, order_items,
+    pretty_phone, remember_phone,
 )
 from ..ui import show
 from .admin import post_order
@@ -112,9 +113,10 @@ async def got_contact(message: Message, state: FSMContext, db: Database, setting
         await message.answer(T.BAD_PHONE)
         return
     name = None
-    if message.contact.user_id == message.from_user.id:
+    own = message.contact.user_id == message.from_user.id
+    if own:
         name = " ".join(filter(None, [message.contact.first_name, message.contact.last_name]))
-    await _after_phone(message, state, db, settings, catalog, billz, cashback_cache, phone, name)
+    await _after_phone(message, state, db, settings, catalog, billz, cashback_cache, phone, name, verified=own)
 
 
 @router.message(CO.phone, F.text)
@@ -133,9 +135,12 @@ async def phone_other(message: Message) -> None:
 
 
 async def _after_phone(message: Message, state: FSMContext, db: Database, settings: Settings, catalog: Catalog,
-                       billz: BillzClient, cashback_cache: CashbackCache, phone: str, name: str | None) -> None:
+                       billz: BillzClient, cashback_cache: CashbackCache, phone: str, name: str | None,
+                       verified: bool = False) -> None:
     uid = message.from_user.id
-    db.update_user(uid, phone=phone, **({"name": name} if name else {}))
+    remember_phone(db, uid, phone, verified)
+    if name:
+        db.update_user(uid, name=name)
     co = await _co(state)
     co["phone"] = phone
     if name:
@@ -231,9 +236,12 @@ async def _payment(target: Message | CallbackQuery, *, uid: int, state: FSMConte
     co = await _co(state)
     if "cb_balance" not in co:  # проверяем кэшбек в BILLZ один раз за оформление
         user = db.get_user(uid) or {}
-        linked = user.get("billz_client_id") if user.get("phone") == co.get("phone") else None
-        client_id, balance = await screens.cashback_for(co.get("phone"), billz, cashback_cache, client_id=linked)
-        co.update(cb_client=client_id, cb_balance=balance)
+        if can_use_cashback(user, co.get("phone")):
+            client_id, balance = await screens.cashback_for(co.get("phone"), billz, cashback_cache,
+                                                            client_id=user.get("billz_client_id"))
+            co.update(cb_client=client_id, cb_balance=balance, cb_need_verify=False)
+        else:
+            co.update(cb_client=None, cb_balance=0, cb_need_verify=True)
     usable = _usable(co, subtotal, settings)
     used = min(int(co.get("cb_used") or 0), usable)
     co.update(cb_used=used, subtotal=subtotal)
@@ -269,7 +277,9 @@ async def cb_pay(cb: CallbackQuery, callback_data: Pay, state: FSMContext, catal
         return
 
     if method == "cashback" and not usable:
-        if co.get("phone") and co.get("cb_balance") is None:
+        if co.get("cb_need_verify"):
+            await cb.answer(T.CASHBACK_NEED_VERIFY, show_alert=True)
+        elif co.get("phone") and co.get("cb_balance") is None:
             await cb.answer("Не удалось проверить кэшбек прямо сейчас. Выберите другой способ или попробуйте "
                             "чуть позже.", show_alert=True)
         else:

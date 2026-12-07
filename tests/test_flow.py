@@ -24,7 +24,7 @@ def make_settings(tmp: Path, **over):
         cashback_max_percent=100, shop_name="Seven Rings", shop_tagline="Официальный магазин · Ташкент",
         support_username="@sevenringstashkent", support_phone="+998 97 775 97 00", welcome_photo=None,
         currency="сум", delivery_enabled=True, pickup_enabled=True, pickup_address="Ташкент, ТЦ Next, 1 этаж",
-        shop_names=(), loyalty_enabled=True,
+        shop_names=(), loyalty_enabled=True, webapp_url=None, web_host="127.0.0.1", web_port=8080,
         db_path=tmp / "shop.db",
     )
     base.update(over)
@@ -215,7 +215,7 @@ def test_no_cashback_client_and_pickup(tmp_path):
         assert await user.state.get_state() == "CO:payment"  # доставки нет — сразу оплата
         await user.press("💎 Кэшбек")
         text, alert = user.last_callback.answers[-1]
-        assert alert and "не найдена" in text
+        assert alert and "подтвердите номер" in text  # номер введён вручную — кэшбек недоступен
         await user.press("Наличными")
         await user.press("Подтвердить заказ")
         order = db.get_order(1001)

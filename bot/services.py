@@ -102,6 +102,25 @@ def pretty_phone(phone: str) -> str:
     return phone
 
 
+def same_phone(a: str | None, b: str | None) -> bool:
+    da, db_ = _PHONE_RE.sub("", a or ""), _PHONE_RE.sub("", b or "")
+    return bool(da) and da[-9:] == db_[-9:]
+
+
+def remember_phone(db: Database, tg_id: int, phone: str, verified: bool) -> None:
+    """Подтверждённый номер (клиент сам поделился контактом) не перезаписываем введённым вручную."""
+    user = db.get_user(tg_id) or {}
+    if verified:
+        db.update_user(tg_id, phone=phone, phone_verified=1)
+    elif not user.get("phone_verified"):
+        db.update_user(tg_id, phone=phone, phone_verified=0)
+
+
+def can_use_cashback(user: dict | None, phone: str | None) -> bool:
+    """Кэшбек показываем и списываем только по номеру, которым клиент поделился сам."""
+    return bool(user and user.get("phone_verified") and same_phone(user.get("phone"), phone))
+
+
 class CashbackCache:
     """Не дёргаем BILLZ на каждый клик: баланс кэшируется на несколько минут."""
 

@@ -70,6 +70,11 @@ class Settings:
     pickup_address: str
     loyalty_enabled: bool
 
+    # --- Мини-приложение ---
+    webapp_url: str | None             # https://… — если задан, бот работает как мини-приложение
+    web_host: str
+    web_port: int
+
     # --- Прочее ---
     db_path: Path
 
@@ -123,5 +128,8 @@ def load_settings() -> Settings:
         pickup_enabled=_bool("PICKUP_ENABLED", True),
         pickup_address=_str("PICKUP_ADDRESS", ""),
         loyalty_enabled=_bool("LOYALTY_ENABLED", True),
+        webapp_url=_str("WEBAPP_URL").rstrip("/") or None,
+        web_host=_str("WEB_HOST", "127.0.0.1"),
+        web_port=_int("WEB_PORT", 8080) or 8080,
         db_path=Path(_str("DB_PATH", "data/shop.db")),
     )

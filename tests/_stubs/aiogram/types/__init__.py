@@ -47,3 +47,15 @@ class CallbackQuery:
 
 class ChatMemberUpdated:
     pass
+
+
+class ReplyKeyboardRemove(_Obj):
+    pass
+
+
+class WebAppInfo(_Obj):
+    pass
+
+
+class MenuButtonWebApp(_Obj):
+    pass

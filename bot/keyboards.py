@@ -6,6 +6,8 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    WebAppInfo,
 )
 
 from . import texts as T
@@ -15,12 +17,23 @@ from .callbacks import (
 from .catalog import Category, Group, Variant
 
 
+WEBAPP_URL: str | None = None
+
+
+def configure(webapp_url: str | None) -> None:
+    """С мини-приложением постоянная клавиатура не нужна — магазин открывается кнопкой «Магазин»."""
+    global WEBAPP_URL
+    WEBAPP_URL = webapp_url
+
+
 def ik(rows: list[list[B]]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[r for r in rows if r])
 
 
 # ---------------------------------------------------------------- reply-меню
-def main_menu() -> ReplyKeyboardMarkup:
+def main_menu() -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
+    if WEBAPP_URL:
+        return ReplyKeyboardRemove()
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=T.BTN_CATALOG), KeyboardButton(text=T.BTN_CATEGORIES)],
@@ -60,6 +73,16 @@ def location_request() -> ReplyKeyboardMarkup:
 
 
 # ---------------------------------------------------------------- приветствие / поддержка
+def open_shop(text: str = "🛍 Открыть магазин", path: str = "") -> InlineKeyboardMarkup | None:
+    if not WEBAPP_URL:
+        return None
+    return ik([
+        [B(text=text, web_app=WebAppInfo(url=WEBAPP_URL + path))],
+        [B(text="💎 Кэшбек", callback_data=Menu(a="cashback").pack()),
+         B(text="💬 Поддержка", callback_data=Menu(a="support").pack())],
+    ])
+
+
 def support(url: str) -> InlineKeyboardMarkup:
     return ik([
         [B(text="✈️ Написать в Telegram", url=url)],
@@ -209,8 +232,11 @@ def order_placed(pay_url: str | None, pay_name: str) -> InlineKeyboardMarkup:
     rows = []
     if pay_url:
         rows.append([B(text=f"💳 Оплатить через {pay_name}", url=pay_url)])
-    rows.append([B(text="📦 Мои заказы", callback_data=Orders(a="list").pack()),
-                 B(text="🛍 Каталог", callback_data=Menu(a="catalog").pack())])
+    if WEBAPP_URL:
+        rows.append([B(text="📦 Мои заказы", web_app=WebAppInfo(url=WEBAPP_URL + "#profile"))])
+    else:
+        rows.append([B(text="📦 Мои заказы", callback_data=Orders(a="list").pack()),
+                     B(text="🛍 Каталог", callback_data=Menu(a="catalog").pack())])
     return ik(rows)
 
 

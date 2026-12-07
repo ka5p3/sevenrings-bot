@@ -7,13 +7,14 @@ import logging
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, MenuButtonWebApp, WebAppInfo
 
 from .app import create_dispatcher
 from .billz import BillzClient
 from .catalog import Catalog
 from .config import load_settings
 from .db import Database
+from . import keyboards as K
 from .handlers import admin
 
 log = logging.getLogger("bot")
@@ -57,8 +58,23 @@ async def main() -> None:
         default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True),
     )
     dp = create_dispatcher(settings=settings, db=db, billz=billz, catalog=catalog)
+    K.configure(settings.webapp_url)
+    web_runner = None
+    if settings.webapp_url:
+        from .webapp.server import create_web_app, start_web
+
+        web_app = create_web_app(settings=settings, db=db, billz=billz, catalog=catalog,
+                                 cashback_cache=dp["cashback_cache"], bot=bot)
+        web_runner = await start_web(web_app, settings.web_host, settings.web_port)
 
     await admin.resolve_admin_chat(bot, settings)
+    if settings.webapp_url:
+        try:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Магазин", web_app=WebAppInfo(url=settings.webapp_url))
+            )
+        except Exception:
+            log.exception("Не удалось установить кнопку «Магазин»")
     await bot.set_my_commands([
         BotCommand(command="start", description="Главное меню"),
         BotCommand(command="catalog", description="Каталог"),
@@ -76,6 +92,8 @@ async def main() -> None:
         await dp.start_polling(bot)
     finally:
         refresher.cancel()
+        if web_runner:
+            await web_runner.cleanup()
         await billz.close()
         db.close()
         await bot.session.close()

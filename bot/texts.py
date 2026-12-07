@@ -97,6 +97,23 @@ def welcome(shop: str, tagline: str, first_name: str) -> str:
     return "\n".join(lines)
 
 
+def welcome_webapp(shop: str, tagline: str, first_name: str) -> str:
+    lines = [f"<b>{h(shop.upper())}</b>"]
+    if tagline:
+        lines.append(f"<i>{h(tagline)}</i>")
+    lines += [
+        "",
+        f"Здравствуйте, {h(first_name)}! 👋",
+        "Весь каталог с фото, размерами и ценами — в нашем магазине прямо в Telegram.",
+        "",
+        "Нажмите «Открыть магазин» 👇",
+    ]
+    return "\n".join(lines)
+
+
+PHONE_SAVED = "✓ Номер сохранён. Можно вернуться в магазин."
+
+
 def support(shop: str, username: str, phone: str) -> str:
     return (
         f"<b>Поддержка {h(shop)}</b>\n\n"
@@ -239,6 +256,10 @@ def payment_screen(n: int, total: int, subtotal: int, cashback_available: int | 
     return "\n".join(lines)
 
 
+CASHBACK_NEED_VERIFY = ("Чтобы списать кэшбек, подтвердите номер: начните оформление заново и нажмите "
+                        "«📱 Отправить мой номер».")
+
+
 def no_cashback(found: bool) -> str:
     if not found:
         return ("Карта клиента с вашим номером пока не найдена. "
@@ -359,6 +380,7 @@ def admin_order(order: dict, user: dict | None, currency: str, pickup_address: s
         f"📞 {h(order['phone'])}",
         address_line(order["delivery"], order.get("address") or "", pickup_address, admin=True),
         f"Оплата: {PAYMENT.get(order['payment'], order['payment'])}",
+        *([f"💬 {h(order['comment'])}"] if order.get("comment") else []),
         "",
         order_items(order["items"], currency, with_sku=True),
         "",

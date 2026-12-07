@@ -396,3 +396,36 @@ def test_order_survives_group_upgrade(tmp_path):
         assert db.get_order(1001)["admin_chat_id"] == -1009999
 
     asyncio.run(scenario())
+
+
+def test_admin_chat_id_resolves_supergroup_form(tmp_path):
+    from aiogram.exceptions import TelegramBadRequest
+
+    from bot.handlers import admin
+
+    from .tg_emulator import FakeBot
+
+    async def scenario():
+        admin._migrated_chat.clear()
+        settings = make_settings(tmp_path, admin_chat_id=-5605056497)
+        bot = FakeBot()
+
+        async def get_chat(chat_id):
+            if chat_id != -1005605056497:
+                raise TelegramBadRequest("chat not found")
+            return type("Chat", (), {"title": "7rings заказы"})()
+
+        bot.get_chat = get_chat
+        await admin.resolve_admin_chat(bot, settings)
+        assert admin.admin_chat(settings) == -1005605056497
+
+        admin._migrated_chat.clear()
+
+        async def get_basic(chat_id):
+            return type("Chat", (), {"title": "7rings заказы"})()
+
+        bot.get_chat = get_basic
+        await admin.resolve_admin_chat(bot, settings)
+        assert admin.admin_chat(settings) == -5605056497
+
+    asyncio.run(scenario())

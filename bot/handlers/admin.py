@@ -23,6 +23,30 @@ log = logging.getLogger(__name__)
 _migrated_chat: dict[int, int] = {}
 
 
+async def resolve_admin_chat(bot: Bot, settings: Settings) -> None:
+    """При запуске проверяет, что бот видит группу менеджеров.
+
+    ID из адреса Telegram Web у супергрупп пишется без «-100» — пробуем оба варианта.
+    """
+    if not settings.admin_chat_id:
+        return
+    raw = str(settings.admin_chat_id)
+    candidates = [settings.admin_chat_id]
+    if raw.startswith("-") and not raw.startswith("-100"):
+        candidates.append(int("-100" + raw[1:]))
+    for chat_id in candidates:
+        try:
+            chat = await bot.get_chat(chat_id)
+        except TelegramAPIError as err:
+            log.info("Чат менеджеров %s недоступен: %s", chat_id, err)
+            continue
+        if chat_id != settings.admin_chat_id:
+            _migrated_chat[settings.admin_chat_id] = chat_id
+        log.info("Новые заказы будут приходить в «%s» (chat_id=%s)", getattr(chat, "title", ""), chat_id)
+        return
+    log.error("Бот не видит группу менеджеров %s — проверьте, что он добавлен в неё", settings.admin_chat_id)
+
+
 def admin_chat(settings: Settings) -> int | None:
     if settings.admin_chat_id is None:
         return None

@@ -14,6 +14,7 @@ from .billz import BillzClient
 from .catalog import Catalog
 from .config import load_settings
 from .db import Database
+from .handlers import admin
 
 log = logging.getLogger("bot")
 
@@ -57,6 +58,7 @@ async def main() -> None:
     )
     dp = create_dispatcher(settings=settings, db=db, billz=billz, catalog=catalog)
 
+    await admin.resolve_admin_chat(bot, settings)
     await bot.set_my_commands([
         BotCommand(command="start", description="Главное меню"),
         BotCommand(command="catalog", description="Каталог"),

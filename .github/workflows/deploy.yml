@@ -16,6 +16,7 @@ on:
         options:
           - install
           - categories
+          - cashback
 
 concurrency:
   group: deploy
@@ -53,8 +54,18 @@ jobs:
             "root@${SERVER_HOST}" 'cd /opt/sevenrings-bot && git pull -q --ff-only && chown -R shopbot:shopbot . \
               && sudo -u shopbot .venv/bin/python -m tools.billz_categories'
 
+      - name: Проверка кэшбека — находятся ли покупатели в BILLZ (без переустановки)
+        if: inputs.action == 'cashback'
+        env:
+          SSHPASS: ${{ secrets.SERVER_PASSWORD }}
+        run: |
+          sudo apt-get install -y -qq sshpass >/dev/null
+          sshpass -e ssh -o StrictHostKeyChecking=accept-new -o PubkeyAuthentication=no -o ConnectTimeout=20 \
+            "root@${SERVER_HOST}" 'cd /opt/sevenrings-bot && git pull -q --ff-only && chown -R shopbot:shopbot . \
+              && sudo -u shopbot .venv/bin/python -m tools.billz_cashback'
+
       - name: Установка на сервер
-        if: inputs.action != 'categories'
+        if: inputs.action == 'install'
         env:
           SSHPASS: ${{ secrets.SERVER_PASSWORD }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}

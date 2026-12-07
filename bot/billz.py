@@ -31,6 +31,16 @@ def _digits(value: Any) -> str:
     return re.sub(r"\D", "", str(value or ""))
 
 
+def phone_queries(phone: str) -> list[tuple[str, str]]:
+    """Как искать номер в BILLZ: phone_number — точное совпадение, а записан номер может по-разному."""
+    tail = _digits(phone)[-9:]
+    if len(tail) < 9:
+        return []
+    full = "998" + tail
+    return [("phone_number", "+" + full), ("phone_number", full), ("phone_number", tail),
+            ("search", full), ("search", tail)]
+
+
 def _error_text(body: Any) -> str:
     if isinstance(body, dict):
         err = body.get("error")
@@ -202,22 +212,24 @@ class BillzClient:
         с плюсом, без него или без кода страны. Поэтому пробуем записи по очереди, затем общий поиск,
         и сверяем последние 9 цифр сами.
         """
-        tail = _digits(phone)[-9:]
-        if len(tail) < 9:
-            return None
-        full = "998" + tail
-        attempts = [("phone_number", "+" + full), ("phone_number", full), ("phone_number", tail),
-                    ("search", full), ("search", tail)]
-        for param, value in attempts:
-            body = await self.request("GET", "/v1/client", params={param: value, "limit": 10, "page": 1})
-            for client in (body or {}).get("clients") or []:
-                phones = client.get("phone_numbers") or client.get("phone_number") or []
-                if isinstance(phones, str):
-                    phones = [phones]
-                if any(_digits(p).endswith(tail) for p in phones):
-                    log.info("BILLZ: клиент найден по %s=%s…", param, value[:4])
-                    return client
+        for param, value in phone_queries(phone):
+            for client in await self.clients_matching(phone, param, value):
+                log.info("BILLZ: клиент найден по %s=%s…", param, value[:4])
+                return client
         return None
+
+    async def clients_matching(self, phone: str, param: str, value: str) -> list[dict]:
+        """Клиенты из одного запроса /v1/client, у которых последние 9 цифр номера совпадают."""
+        tail = _digits(phone)[-9:]
+        body = await self.request("GET", "/v1/client", params={param: value, "limit": 10, "page": 1})
+        out = []
+        for client in (body or {}).get("clients") or []:
+            phones = client.get("phone_numbers") or client.get("phone_number") or []
+            if isinstance(phones, str):
+                phones = [phones]
+            if any(_digits(p).endswith(tail) for p in phones):
+                out.append(client)
+        return out
 
     async def get_cashback_balance(self, phone: str) -> tuple[str | None, int]:
         client = await self.find_client_by_phone(phone)

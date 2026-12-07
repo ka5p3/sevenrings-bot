@@ -21,6 +21,18 @@ from bot.billz import BillzClient, BillzError
 from bot.catalog import ROOT, Catalog
 
 
+def key_hint(secret: str) -> str:
+    import re
+
+    if re.fullmatch(r"\d{6,12}:[A-Za-z0-9_-]{30,}", secret):
+        return "Похоже на токен Telegram-бота, а не на ключ BILLZ."
+    if len(secret) <= 24:
+        return "Слишком короткий для ключа BILLZ — возможно, вставился пароль или другое значение."
+    if any(ch.isspace() for ch in secret):
+        return "В ключе есть пробелы или переносы строк."
+    return ""
+
+
 def line(title: str) -> None:
     print(f"\n── {title} " + "─" * max(0, 60 - len(title)))
 
@@ -33,14 +45,23 @@ async def main() -> int:
     shop_ids = tuple(x.strip() for x in os.getenv("BILLZ_SHOP_IDS", "").split(",") if x.strip())
     client = BillzClient(secret, os.getenv("BILLZ_BASE_URL", "https://api-admin.billz.ai"))
     if os.getenv("BILLZ_CHECK_BRIEF") == "1":
+        # Краткий режим для журналов GitHub: без названий товаров и id, сам ключ не выводится.
         try:
-            catalog = Catalog(client, shop_ids=shop_ids)
-            await catalog.refresh()
+            try:
+                await client._login(force=True)
+            except BillzError as err:
+                print(f"⚠️ BILLZ не принял ключ при входе: HTTP {err.status} — {err.message[:150]}")
+                print(f"   Длина вставленного ключа: {len(secret)} симв. {key_hint(secret)}")
+                return 2
+            try:
+                catalog = Catalog(client, shop_ids=shop_ids)
+                await catalog.refresh()
+            except BillzError as err:
+                print(f"⚠️ Ключ BILLZ принят, но запрос данных отклонён: HTTP {err.status} — {err.message[:150]}")
+                print("   Проверьте права роли этого ключа в BILLZ (Настройки → Компания → Ключи интеграции).")
+                return 2
             print(f"✓ BILLZ подключён: {len(catalog.groups)} карточек в наличии, {len(catalog.categories)} категорий")
             return 0
-        except BillzError as err:
-            print(f"⚠️ BILLZ не принял ключ или запрос: HTTP {err.status}")
-            return 2
         finally:
             await client.close()
     try:

@@ -172,6 +172,10 @@ class FakeBot(Bot):
     def _file_id(photo):
         return photo if str(photo).startswith("FILE_") else "FILE_" + str(photo).rsplit("/", 2)[-2] + "_" + str(photo).rsplit("/", 1)[-1]
 
+    async def set_chat_menu_button(self, chat_id=None, menu_button=None, **kw):
+        self.log.append(("MENU_BUTTON", chat_id, menu_button))
+        return True
+
     async def send_message(self, chat_id, text, reply_markup=None, **kw):
         m = FakeMessage(self, chat_id, BOT_USER, self._id(), text=text, markup=reply_markup)
         self.messages.append(m)

@@ -84,6 +84,7 @@ if [ -n "${WEB_HOST:-}" ] && [ "$WEB_HOST" != "${WEBAPP_URL:-}" ]; then
   done
   if curl -fsS --max-time 5 "https://$WEB_HOST/healthz"; then
     echo; echo "✓ Мини-приложение: https://$WEB_HOST"
+    journalctl -u sevenrings-bot --since "-3min" --no-pager | grep -E "Кнопка|кнопку|ERROR|Traceback" || true
   else
     echo "⚠️ https://$WEB_HOST пока не отвечает — смотрите: journalctl -u caddy -n 30"
     journalctl -u caddy -n 20 --no-pager || true

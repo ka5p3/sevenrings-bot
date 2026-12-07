@@ -50,6 +50,11 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, settings:
     db.touch_user(user.id, user.full_name, user.username)
     if settings.webapp_url:
         await _drop_reply_keyboard(message)
+        try:
+            # Кнопка «Магазин» для этого чата: клиенты Telegram применяют её сразу, без перезапуска
+            await message.bot.set_chat_menu_button(chat_id=message.chat.id, menu_button=K.menu_button())
+        except Exception:  # noqa: BLE001
+            pass
         text = T.welcome_webapp(settings.shop_name, settings.shop_tagline, user.first_name or "")
         if settings.welcome_photo:
             try:

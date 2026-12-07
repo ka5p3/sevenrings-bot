@@ -5,6 +5,7 @@ from aiogram.types import (
     InlineKeyboardButton as B,
     InlineKeyboardMarkup,
     KeyboardButton,
+    MenuButtonWebApp,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
     WebAppInfo,
@@ -73,6 +74,10 @@ def location_request() -> ReplyKeyboardMarkup:
 
 
 # ---------------------------------------------------------------- приветствие / поддержка
+def menu_button() -> MenuButtonWebApp | None:
+    return MenuButtonWebApp(text="Магазин", web_app=WebAppInfo(url=WEBAPP_URL)) if WEBAPP_URL else None
+
+
 def open_shop(text: str = "🛍 Открыть магазин", path: str = "") -> InlineKeyboardMarkup | None:
     if not WEBAPP_URL:
         return None

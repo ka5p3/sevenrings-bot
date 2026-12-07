@@ -445,6 +445,8 @@ def test_webapp_mode_points_chat_buttons_to_mini_app(tmp_path):
             await user.text("/start")
             # старая клавиатура снята служебным сообщением, которое сразу удалено
             assert any(e[0] == "DELETE" and e[1] == 77 for e in bot.log)
+            menu = next(e for e in bot.log if e[0] == "MENU_BUTTON")
+            assert menu[1] == 77 and menu[2].web_app.url == "https://shop.test"
             welcome = bot.last(77)
             assert "Открыть магазин" in body(welcome)
             assert welcome.reply_markup.inline_keyboard[0][0].web_app.url == "https://shop.test"

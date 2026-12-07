@@ -73,6 +73,8 @@ async def main() -> None:
             await bot.set_chat_menu_button(
                 menu_button=MenuButtonWebApp(text="Магазин", web_app=WebAppInfo(url=settings.webapp_url))
             )
+            current = await bot.get_chat_menu_button()
+            log.info("Кнопка меню бота: %s", getattr(current, "type", current))
         except Exception:
             log.exception("Не удалось установить кнопку «Магазин»")
     await bot.set_my_commands([

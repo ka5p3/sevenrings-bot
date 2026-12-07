@@ -82,7 +82,7 @@ def test_place_order_and_cashback_rules(tmp_path):
         db.touch_user(42, "Азиз", "aziz")
         db.update_user(42, phone="+998977759700", phone_verified=1)
         me = await me_payload(42, tg_user, db=db, billz=ctx["billz"], cashback_cache=ctx["cashback_cache"])
-        assert me["cashback"] == {"registered": True, "balance": 45000} and me["user"]["phone_verified"]
+        assert me["cashback"] == {"registered": True, "balance": 45000, "unavailable": False} and me["user"]["phone_verified"]
 
         # больше, чем есть в наличии
         with pytest.raises(ApiError) as e:
@@ -125,7 +125,7 @@ def test_register_from_webapp(tmp_path):
         me = await register_loyalty(7, tg_user, {"first_name": "Мадина", "last_name": "Юсупова"}, db=db,
                                     billz=billz, cashback_cache=ctx["cashback_cache"])
         assert billz.created == ("Мадина", "Юсупова", "+998901234567")
-        assert me["cashback"] == {"registered": True, "balance": 0}
+        assert me["cashback"] == {"registered": True, "balance": 0, "unavailable": False}
 
     asyncio.run(run())
 
@@ -186,3 +186,26 @@ def test_catalog_payload_adds_type_subcategories_only_without_billz_ones(tmp_pat
     jewelry_key = next(c["k"] for c in data2["categories"] if c["n"] == "Украшения")
     assert all(not c.get("auto") for c in data2["categories"] if c["p"] == jewelry_key)
 
+
+
+def test_profile_does_not_offer_joining_when_billz_is_down(tmp_path):
+    from bot.webapp.logic import me_payload
+
+    ctx = _ctx(tmp_path)
+    db, billz = ctx["db"], ctx["billz"]
+    tg_user = {"id": 9, "first_name": "К"}
+    db.touch_user(9, "К", None)
+    db.update_user(9, phone="+998990008548", phone_verified=1)
+
+    async def down(phone):
+        raise RuntimeError("BILLZ недоступен")
+
+    async def run():
+        billz.get_cashback_balance = down
+        me = await me_payload(9, tg_user, db=db, billz=billz, cashback_cache=ctx["cashback_cache"])
+        assert me["cashback"] == {"registered": False, "balance": None, "unavailable": True}
+        del billz.get_cashback_balance  # BILLZ снова отвечает: клиента нет — тогда предлагаем вступить
+        me = await me_payload(9, tg_user, db=db, billz=billz, cashback_cache=ctx["cashback_cache"])
+        assert me["cashback"] == {"registered": False, "balance": 0, "unavailable": False}
+
+    asyncio.run(run())

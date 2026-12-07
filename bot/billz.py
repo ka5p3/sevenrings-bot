@@ -196,17 +196,27 @@ class BillzClient:
 
     # -------------------------------------------------------------- customers
     async def find_client_by_phone(self, phone: str) -> dict | None:
-        """Ищет клиента BILLZ по последним 9 цифрам номера. В ответе есть balance — кэшбек."""
+        """Ищет клиента BILLZ по номеру. В ответе есть balance — кэшбек.
+
+        Фильтр phone_number в BILLZ — «точный телефон», а в базе номер может быть записан
+        с плюсом, без него или без кода страны. Поэтому пробуем записи по очереди, затем общий поиск,
+        и сверяем последние 9 цифр сами.
+        """
         tail = _digits(phone)[-9:]
         if len(tail) < 9:
             return None
-        body = await self.request("GET", "/v1/client", params={"phone_number": tail, "limit": 10, "page": 1})
-        for client in (body or {}).get("clients") or []:
-            phones = client.get("phone_numbers") or client.get("phone_number") or []
-            if isinstance(phones, str):
-                phones = [phones]
-            if any(_digits(p).endswith(tail) for p in phones):
-                return client
+        full = "998" + tail
+        attempts = [("phone_number", "+" + full), ("phone_number", full), ("phone_number", tail),
+                    ("search", full), ("search", tail)]
+        for param, value in attempts:
+            body = await self.request("GET", "/v1/client", params={param: value, "limit": 10, "page": 1})
+            for client in (body or {}).get("clients") or []:
+                phones = client.get("phone_numbers") or client.get("phone_number") or []
+                if isinstance(phones, str):
+                    phones = [phones]
+                if any(_digits(p).endswith(tail) for p in phones):
+                    log.info("BILLZ: клиент найден по %s=%s…", param, value[:4])
+                    return client
         return None
 
     async def get_cashback_balance(self, phone: str) -> tuple[str | None, int]:

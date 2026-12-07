@@ -790,6 +790,9 @@
         <h2>Кэшбек</h2>
         <p class="muted">Поделитесь номером из Telegram, и мы покажем баланс кэшбека в Seven Rings.</p>
         <button type="button" class="btn wide" data-act="share">Поделиться номером</button></div></div>`;
+    } else if (me.cashback.unavailable) {
+      cash = `<div class="cash"><span class="v">—</span>
+        <span class="k">Кэшбек сейчас не загрузился. Загляните чуть позже.</span>${RINGS}</div>`;
     } else if (me.cashback.registered) {
       const bal = me.cashback.balance;
       cash = `<div class="cash">

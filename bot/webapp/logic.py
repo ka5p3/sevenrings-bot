@@ -138,12 +138,14 @@ async def me_payload(uid: int, tg_user: dict, *, db: Database, billz: BillzClien
     user = db.get_user(uid) or {}
     phone = user.get("phone") or ""
     verified = bool(user.get("phone_verified"))
-    registered, balance = bool(user.get("billz_client_id")), None
+    registered, balance, unavailable = bool(user.get("billz_client_id")), None, False
     if verified:
         client_id, balance = await cashback_for(phone, billz, cashback_cache, client_id=user.get("billz_client_id"))
         if client_id and not user.get("billz_client_id"):
             db.update_user(uid, billz_client_id=client_id)  # клиент уже был в BILLZ — привязываем
         registered = registered or bool(client_id)
+        # BILLZ не ответил: не предлагаем вступить — иначе у клиента появится вторая карта с нулём
+        unavailable = not registered and balance is None
     return {
         "user": {
             "name": user.get("name") or _full_name(tg_user),
@@ -152,7 +154,7 @@ async def me_payload(uid: int, tg_user: dict, *, db: Database, billz: BillzClien
             "phone": pretty_phone(phone) if phone else "",
             "phone_verified": verified,
         },
-        "cashback": {"registered": registered, "balance": balance},
+        "cashback": {"registered": registered, "balance": balance, "unavailable": unavailable},
         "orders": [_order_view(o) for o in db.user_orders(uid, 20)],
     }
 

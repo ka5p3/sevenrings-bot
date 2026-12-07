@@ -44,7 +44,10 @@ def server(monkeypatch):
         if path == "/v2/category":
             return 200, {"count": 1, "categories": [{"id": "c1", "name": "Кольца"}]}
         if path == "/v1/client":
-            assert params["phone_number"] == "977759700"
+            # phone_number в BILLZ — точное совпадение с тем, как номер записан в базе
+            state.setdefault("client_queries", []).append(params)
+            if params.get("phone_number") != "998977759700":
+                return 200, {"count": 0, "clients": None}
             return 200, {"count": 2, "clients": [
                 {"id": "other", "phone_numbers": ["+998901977759700"[:-1]], "balance": 1},
                 {"id": "me", "phone_numbers": ["998977759700"], "balance": 45000.0, "first_name": "Азиз"},
@@ -74,7 +77,14 @@ def test_login_pagination_and_retries(server):
         assert len(await c.get_categories()) == 1
         cid, balance = await c.get_cashback_balance("+998 97 775 97 00")
         assert (cid, balance) == ("me", 45000)
+        # «+998…» не совпал, нашёлся по «998…» — дальше не ищем
+        assert [q.get("phone_number") for q in server["client_queries"]] == ["+998977759700", "998977759700"]
         assert await c.get_cashback_balance("123") == (None, 0)
+        server["client_queries"].clear()
+        assert await c.get_cashback_balance("+998 90 111 22 33") == (None, 0)
+        assert [(k, q[k]) for q in server["client_queries"] for k in ("phone_number", "search") if k in q] == [
+            ("phone_number", "+998901112233"), ("phone_number", "998901112233"), ("phone_number", "901112233"),
+            ("search", "998901112233"), ("search", "901112233")]
 
     asyncio.run(run())
 

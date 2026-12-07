@@ -26,43 +26,56 @@ async def _leave_checkout(state: FSMContext) -> None:
         await state.update_data(co=None)
 
 
-async def _drop_reply_keyboard(message: Message) -> None:
-    """Убирает старую клавиатуру чат-версии. Одно сообщение не может нести и её снятие, и кнопку
-    мини-приложения, поэтому шлём служебное сообщение со снятием и сразу удаляем его."""
-    try:
-        tmp = await message.answer("…", reply_markup=K.ReplyKeyboardRemove())
-        await tmp.delete()
-    except Exception:  # noqa: BLE001 — косметика, не должна мешать приветствию
-        pass
+def _needs_keyboard_drop(db: Database, uid: int) -> bool:
+    user = db.get_user(uid)
+    return bool(user) and not user.get("kb_removed")
 
 
-async def _to_webapp(message: Message, state: FSMContext, text: str, button: str, path: str = "") -> None:
-    """Кнопки старой клавиатуры ведут в мини-приложение, когда оно включено."""
-    await _leave_checkout(state)
-    await _drop_reply_keyboard(message)
+async def _send_shop(message: Message, db: Database, text: str, button: str = "🛍 Открыть магазин",
+                     path: str = "", photo: str | None = None) -> None:
+    """Сообщение с кнопкой мини-приложения.
+
+    У тех, кто пользовался чат-версией, внизу висит её клавиатура. Снять её и показать inline-кнопку
+    одним сообщением нельзя, а удалённое сообщение со снятием клиенты не учитывают при загрузке
+    истории — поэтому один раз шлём текст со снятием клавиатуры и следом кнопку."""
+    uid = message.chat.id
+    if _needs_keyboard_drop(db, uid):
+        await message.answer(text, reply_markup=K.ReplyKeyboardRemove())
+        await message.answer(T.OPEN_SHOP_HINT, reply_markup=K.open_shop(button, path))
+        db.update_user(uid, kb_removed=1)
+        return
+    if photo:
+        try:
+            await message.answer_photo(photo, caption=text, reply_markup=K.open_shop(button, path))
+            return
+        except Exception:  # noqa: BLE001 — битая картинка не должна ломать приветствие
+            pass
     await message.answer(text, reply_markup=K.open_shop(button, path))
+
+
+async def _to_webapp(message: Message, state: FSMContext, db: Database, text: str, button: str,
+                     path: str = "") -> None:
+    """Кнопки старой клавиатуры и команды ведут в мини-приложение, когда оно включено."""
+    await _leave_checkout(state)
+    await _send_shop(message, db, text, button, path)
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, db: Database, settings: Settings) -> None:
     await _leave_checkout(state)
     user = message.from_user
+    is_new = db.get_user(user.id) is None
     db.touch_user(user.id, user.full_name, user.username)
     if settings.webapp_url:
-        await _drop_reply_keyboard(message)
+        if is_new:
+            db.update_user(user.id, kb_removed=1)  # клавиатуру чат-версии новый клиент не видел
         try:
             # Кнопка «Магазин» для этого чата: клиенты Telegram применяют её сразу, без перезапуска
             await message.bot.set_chat_menu_button(chat_id=message.chat.id, menu_button=K.menu_button())
         except Exception:  # noqa: BLE001
             pass
         text = T.welcome_webapp(settings.shop_name, settings.shop_tagline, user.first_name or "")
-        if settings.welcome_photo:
-            try:
-                await message.answer_photo(settings.welcome_photo, caption=text, reply_markup=K.open_shop())
-                return
-            except Exception:  # noqa: BLE001
-                pass
-        await message.answer(text, reply_markup=K.open_shop())
+        await _send_shop(message, db, text, photo=settings.welcome_photo)
         return
     text = T.welcome(settings.shop_name, settings.shop_tagline, user.first_name or "")
     if settings.welcome_photo:
@@ -79,7 +92,7 @@ async def cmd_start(message: Message, state: FSMContext, db: Database, settings:
 @router.message(Command("catalog"))
 async def msg_catalog(message: Message, state: FSMContext, catalog: Catalog, db: Database, settings: Settings) -> None:
     if settings.webapp_url:
-        return await _to_webapp(message, state, T.IN_WEBAPP_CATALOG, "🛍 Открыть каталог")
+        return await _to_webapp(message, state, db, T.IN_WEBAPP_CATALOG, "🛍 Открыть каталог")
     await _leave_checkout(state)
     if await screens.catalog_ready(message, catalog):
         await screens.open_card(message, catalog=catalog, db=db, settings=settings, state=state, scope="a")
@@ -90,7 +103,7 @@ async def msg_catalog(message: Message, state: FSMContext, catalog: Catalog, db:
 async def msg_categories(message: Message, state: FSMContext, catalog: Catalog, db: Database,
                          settings: Settings) -> None:
     if settings.webapp_url:
-        return await _to_webapp(message, state, T.IN_WEBAPP_CATALOG, "🛍 Открыть каталог")
+        return await _to_webapp(message, state, db, T.IN_WEBAPP_CATALOG, "🛍 Открыть каталог")
     await _leave_checkout(state)
     if await screens.catalog_ready(message, catalog):
         await screens.open_categories(message, catalog=catalog, db=db, settings=settings, state=state)
@@ -100,7 +113,7 @@ async def msg_categories(message: Message, state: FSMContext, catalog: Catalog, 
 @router.message(Command("cart"))
 async def msg_cart(message: Message, state: FSMContext, catalog: Catalog, db: Database, settings: Settings) -> None:
     if settings.webapp_url:
-        return await _to_webapp(message, state, T.IN_WEBAPP_CART, "🛒 Открыть корзину", "#cart")
+        return await _to_webapp(message, state, db, T.IN_WEBAPP_CART, "🛒 Открыть корзину", "#cart")
     await _leave_checkout(state)
     if await screens.catalog_ready(message, catalog):
         await screens.open_cart(message, catalog=catalog, db=db, settings=settings)
@@ -111,7 +124,7 @@ async def msg_cart(message: Message, state: FSMContext, catalog: Catalog, db: Da
 async def msg_orders(message: Message, state: FSMContext, db: Database, settings: Settings, billz: BillzClient,
                      cashback_cache: CashbackCache) -> None:
     if settings.webapp_url:
-        return await _to_webapp(message, state, T.IN_WEBAPP_ORDERS, "📦 Мои заказы", "#profile")
+        return await _to_webapp(message, state, db, T.IN_WEBAPP_ORDERS, "📦 Мои заказы", "#profile")
     await _leave_checkout(state)
     await screens.open_orders(message, db=db, settings=settings, billz=billz, cashback_cache=cashback_cache)
 

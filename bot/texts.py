@@ -97,6 +97,7 @@ def welcome(shop: str, tagline: str, first_name: str) -> str:
     return "\n".join(lines)
 
 
+OPEN_SHOP_HINT = "🛍 Каталог, корзина, кэшбек и заказы — в магазине Seven Rings"
 IN_WEBAPP_CATALOG = "Каталог с фото, размерами и ценами теперь в мини-приложении магазина 👇"
 IN_WEBAPP_CART = "Корзина теперь в мини-приложении магазина 👇"
 IN_WEBAPP_ORDERS = "Заказы, их статусы и кэшбек — в профиле мини-приложения 👇"

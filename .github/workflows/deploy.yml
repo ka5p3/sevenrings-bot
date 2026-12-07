@@ -8,6 +8,14 @@ name: Установить бота на сервер
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: "Что сделать"
+        type: choice
+        default: install
+        options:
+          - install
+          - categories
 
 concurrency:
   group: deploy
@@ -35,7 +43,18 @@ jobs:
           done
           exit $missing
 
+      - name: Отчёт о категориях BILLZ (без переустановки)
+        if: inputs.action == 'categories'
+        env:
+          SSHPASS: ${{ secrets.SERVER_PASSWORD }}
+        run: |
+          sudo apt-get install -y -qq sshpass >/dev/null
+          sshpass -e ssh -o StrictHostKeyChecking=accept-new -o PubkeyAuthentication=no -o ConnectTimeout=20 \
+            "root@${SERVER_HOST}" 'cd /opt/sevenrings-bot && git pull -q --ff-only && chown -R shopbot:shopbot . \
+              && sudo -u shopbot .venv/bin/python -m tools.billz_categories'
+
       - name: Установка на сервер
+        if: inputs.action != 'categories'
         env:
           SSHPASS: ${{ secrets.SERVER_PASSWORD }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}

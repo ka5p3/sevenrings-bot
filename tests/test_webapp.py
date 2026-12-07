@@ -56,6 +56,7 @@ def test_catalog_payload_shape(tmp_path):
     jewelry = next(c for c in data["categories"] if c["n"] == "Украшения")
     assert rings["p"] == jewelry["k"] and orbit["k"] and rings["k"] in orbit["c"] and jewelry["k"] in orbit["c"]
     assert data["support"]["username"] == "@sevenringstashkent" and data["pickup"] is False
+    assert all(p["t"] == 0 for p in data["products"])  # без хранилища дат появления нет
     json.dumps(data, ensure_ascii=False)
 
 

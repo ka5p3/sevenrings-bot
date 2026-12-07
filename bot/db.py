@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS orders (
     updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders (tg_id, id DESC);
+-- Когда товар впервые появился в каталоге: в BILLZ API нет даты создания, а сортировке «Сначала новые» она нужна
+CREATE TABLE IF NOT EXISTS product_seen (
+    product_id TEXT    PRIMARY KEY,
+    first_seen INTEGER NOT NULL
+);
 """
 
 FIRST_ORDER_NUMBER = 1001
@@ -146,6 +151,19 @@ class Database:
 
     def cart_clear(self, tg_id: int) -> None:
         self._exec("DELETE FROM cart WHERE tg_id = ?", (tg_id,))
+
+    # --------------------------------------------------------------- products
+    def first_seen(self, product_ids: list[str]) -> dict[str, int]:
+        """Отмечает новые id товаров BILLZ текущим временем и возвращает, когда каждый появился впервые."""
+        now = int(time.time())
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO product_seen (product_id, first_seen) VALUES (?, ?)",
+                [(pid, now) for pid in product_ids],
+            )
+            rows = self._conn.execute("SELECT product_id, first_seen FROM product_seen").fetchall()
+        wanted = set(product_ids)
+        return {r["product_id"]: r["first_seen"] for r in rows if r["product_id"] in wanted}
 
     # ----------------------------------------------------------------- orders
     def create_order(

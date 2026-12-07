@@ -28,6 +28,7 @@
     catSub: {},
     shownBy: {},
     q: "",
+    sort: "",
     picked: {},
     pending: false,
     lastOrder: null,
@@ -132,6 +133,8 @@
   }
 
   function indexCatalog(data) {
+    // Порядок BILLZ запоминаем до перестановки: по нему разбираются равные даты в сортировке «новые/старые».
+    data.products.forEach((p, i) => { p.ord = i; p.t = p.t || 0; });
     // Новинки в BILLZ часто приходят без фото — показываем их после товаров с фото (порядок внутри сохраняется).
     data.products.sort((a, b) => (b.i.length ? 1 : 0) - (a.i.length ? 1 : 0));
     state.data = data;
@@ -418,16 +421,45 @@
     setMain(null);
   }
 
+  // ------------------------------------------------------------ сортировка
+  // «Новые» — по дате, когда товар появился в магазине (её запоминает бот); при равной дате — порядок BILLZ.
+  // Цена — та, что на карточке: самая низкая из вариантов в наличии.
+  const SORTS = [
+    ["", "По умолчанию"],
+    ["new", "Сначала новые"],
+    ["old", "Сначала старые"],
+    ["asc", "Цена по возрастанию"],
+    ["desc", "Цена по убыванию"],
+  ];
+  const SORT_BY = {
+    new: (a, b) => b.t - a.t || a.ord - b.ord,
+    old: (a, b) => a.t - b.t || b.ord - a.ord,
+    asc: (a, b) => a.min - b.min || a.ord - b.ord,
+    desc: (a, b) => b.min - a.min || a.ord - b.ord,
+  };
+  const sortList = (list) => (SORT_BY[state.sort] ? list.slice().sort(SORT_BY[state.sort]) : list);
+  const SORT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m0 0-3-3m3 3 3-3M16 19V5m0 0-3 3m3-3 3 3"/></svg>';
+
+  function sortControl() {
+    const cur = SORTS.find(([k]) => k === state.sort) || SORTS[0];
+    return `<label class="sort${state.sort ? " on" : ""}">${SORT_ICON}<span>${state.sort ? esc(cur[1]) : "Сортировка"}</span>
+      <select id="sort" aria-label="Сортировка">${SORTS.map(([k, t]) =>
+        `<option value="${k}"${k === state.sort ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+  }
+
   let moreObserver = null;
-  function renderGrid(list, head, emptyText) {
+  let lastGrid = null;
+  function renderGrid(rawList, head, emptyText) {
     const wrap = document.getElementById("gridwrap");
     if (!wrap) return;
+    lastGrid = [rawList, head, emptyText];
+    const list = sortList(rawList);
     const n = list.length;
     const key = state.routeKey;
     const shown = Math.min(n, state.shownBy[key] || PAGE);
     if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
     if (!n) { wrap.innerHTML = `<p class="empty-grid">${esc(emptyText || "Здесь пока пусто.")}</p>`; return; }
-    wrap.innerHTML = `<p class="count-line">${head || `${n} ${plural(n, "товар", "товара", "товаров")}`}</p>
+    wrap.innerHTML = `<div class="count-line"><span>${head || `${n} ${plural(n, "товар", "товара", "товаров")}`}</span>${sortControl()}</div>
       <div class="grid">${list.slice(0, shown).map(card).join("")}</div>
       ${n > shown ? '<div id="more" class="more" aria-hidden="true"></div>' : ""}`;
     state.shownBy[key] = shown;
@@ -889,6 +921,13 @@
     }
   });
   document.addEventListener("change", (e) => {
+    if (e.target.id === "sort") {
+      haptic.tap();
+      state.sort = e.target.value;
+      state.shownBy = {}; // другой порядок — снова показываем с начала
+      if (lastGrid) renderGrid(...lastGrid);
+      return;
+    }
     if (!(e.target.dataset && e.target.dataset.f === "phone" && route().name === "checkout")) return;
     const me = state.me;
     const verified = !!(me && me.user.phone_verified && samePhone(state.form.phone, me.user.phone));

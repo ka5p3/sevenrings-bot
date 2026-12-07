@@ -10,7 +10,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 log = logging.getLogger(__name__)
 
@@ -286,6 +286,7 @@ class Catalog:
         hide_out_of_stock: bool = True,
         group_variations: bool = True,
         ttl: int = 300,
+        first_seen: Callable[[list[str]], dict[str, int]] | None = None,
     ) -> None:
         self.source = source
         self.shop_ids = tuple(shop_ids)
@@ -293,6 +294,8 @@ class Catalog:
         self.hide_out_of_stock = hide_out_of_stock
         self.group_variations = group_variations
         self.ttl = ttl
+        # id товаров BILLZ -> когда появились впервые (хранилище даёт бот; без него новизна = порядок BILLZ)
+        self._first_seen_fn = first_seen
         self.updated_at = 0.0
         self.stats: dict[str, int] = {}
         self._lock = asyncio.Lock()
@@ -307,6 +310,11 @@ class Catalog:
         self.categories: dict[str, Category] = {}
         self.category_by_key: dict[str, Category] = {}
         self.roots: list[str] = []
+        self.first_seen: dict[str, int] = {}
+
+    def added_at(self, group: Group) -> int:
+        """Когда карточка появилась в магазине: по самому раннему варианту (новый размер не делает кольцо новинкой)."""
+        return min((self.first_seen.get(v.id, 0) for v in group.variants), default=0)
 
     # ----------------------------------------------------------- refreshing
     def _usable(self) -> bool:
@@ -365,6 +373,14 @@ class Catalog:
         groups = group_variants(variants, self.group_variations)
         cats = build_categories(categories_raw, products_raw)
 
+        # Отмечаем все товары из ответа, а не только видимые: вернувшийся в наличие товар — не новинка.
+        first_seen: dict[str, int] = {}
+        if self._first_seen_fn:
+            try:
+                first_seen = self._first_seen_fn([str(r["id"]) for r in products_raw if r.get("id")])
+            except Exception:
+                log.exception("Не удалось отметить даты появления товаров")
+
         # Привязываем карточки к категориям и всем их родителям
         for g in groups:
             seen: set[str] = set()
@@ -400,6 +416,7 @@ class Catalog:
         self.categories = visible
         self.category_by_key = {c.key: c for c in visible.values()}
         self.roots = sort(roots)
+        self.first_seen = first_seen
         self.updated_at = time.monotonic()
 
     # ----------------------------------------------------------- navigation

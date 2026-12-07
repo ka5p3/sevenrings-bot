@@ -149,3 +149,36 @@ def test_shop_filter_by_name():
     asyncio.run(only_store.refresh())
     names = [g.name for g in only_store.groups]
     assert "Другой магазин" not in names and "Серьги Luna" in names
+
+
+def test_first_seen_marks_new_products_and_keeps_old_dates(tmp_path, monkeypatch):
+    import time as _time
+
+    from .fake_billz import product
+
+    db = Database(tmp_path / "seen.db")
+    billz = FakeBillz()
+    c = Catalog(billz, shop_ids=(SHOP,), first_seen=db.first_seen)
+    monkeypatch.setattr(_time, "time", lambda: 1_000_000)
+    asyncio.run(c.refresh())
+    orbit = next(g for g in c.groups if g.name == "Кольцо Orbit")
+    assert c.added_at(orbit) == 1_000_000
+    # товар без остатка тоже отмечен: когда вернётся в наличие, новинкой он не станет
+    assert db.first_seen(["x-2"]) == {"x-2": 1_000_000}
+
+    # через день: новый товар и новый размер старого кольца
+    monkeypatch.setattr(_time, "time", lambda: 1_086_400)
+    billz.products = [*billz.products,
+                      product("n-1", "Браслет Nova", 150000, 2, [CAT_BAGS], photos=1),
+                      product("r-20", "Кольцо Orbit 20", 450000, 1, [CAT_RINGS], parent="orbit",
+                              attrs=[("Металл", "Серебро 925"), ("Размер", "20")], photos=3)]
+    asyncio.run(c.refresh())
+    nova = next(g for g in c.groups if g.name == "Браслет Nova")
+    orbit = next(g for g in c.groups if g.name == "Кольцо Orbit")
+    assert c.added_at(nova) == 1_086_400
+    assert c.added_at(orbit) == 1_000_000  # новый размер не делает кольцо новинкой
+
+    # без хранилища дат нет — сортировка по новизне опирается на порядок BILLZ
+    plain = Catalog(FakeBillz(), shop_ids=(SHOP,))
+    asyncio.run(plain.refresh())
+    assert {plain.added_at(g) for g in plain.groups} == {0}

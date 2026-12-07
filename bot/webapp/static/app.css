@@ -94,7 +94,26 @@ img { display: block; }
 }
 .pill[aria-pressed="true"] { background: var(--btn-bg); color: var(--btn-ink); border-color: var(--btn-bg); }
 
-.count-line { padding: 14px 16px 10px; font-size: 13px; color: var(--muted); }
+.count-line {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 12px 8px 16px; font-size: 13px; color: var(--muted);
+}
+.count-line > span { min-width: 0; }
+
+/* сортировка: чип с родным списком выбора поверх — на телефоне открывается системный выбор */
+.sort {
+  position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 12px 0 10px; border-radius: 999px;
+  background: var(--surface); color: var(--ink); font-size: 13px; white-space: nowrap;
+}
+.sort svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.sort.on { box-shadow: inset 0 0 0 1.25px var(--gold); }
+.sort.on svg { stroke: var(--gold); }
+.sort select {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
+  border: 0; -webkit-appearance: none; appearance: none; font-size: 16px; /* 16px — iOS не увеличивает страницу */
+}
+.sort:has(select:focus-visible) { outline: 2px solid var(--gold); outline-offset: 2px; }
 
 /* ---------- сетка товаров ---------- */
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 10px; padding: 0 12px; }

@@ -81,6 +81,7 @@ def catalog_payload(catalog: Catalog, settings: Settings) -> dict:
             "i": g.photos[:8],
             "c": cats_of_group.get(g.key, []),
             "vn": _variant_title(g),
+            "t": catalog.added_at(g),  # когда появился в магазине — для сортировки «новые/старые»
             "v": [
                 {
                     "k": v.key,

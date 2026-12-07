@@ -73,6 +73,8 @@ class BillzClient:
         self._auth_lock = asyncio.Lock()
         self._rate_lock = asyncio.Lock()
         self._last_call = 0.0
+        self.products_total = 0
+        self.products_pages = 0
 
     # ------------------------------------------------------------------ infra
     async def _get_session(self) -> aiohttp.ClientSession:
@@ -167,10 +169,13 @@ class BillzClient:
             body = await self.request("GET", "/v2/products", params={"limit": page_size, "page": page})
             items = (body or {}).get("products") or []
             total = int((body or {}).get("count") or 0)
+            self.products_total = total
             for item in items:
                 yield item
             seen += len(items)
-            if not items or seen >= total or len(items) < page_size:
+            # count — общее число товаров; короткая страница тоже значит «дальше пусто»
+            if not items or (total and seen >= total) or (not total and len(items) < page_size):
+                self.products_pages = page
                 return
             page += 1
 

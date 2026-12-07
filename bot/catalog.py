@@ -286,6 +286,7 @@ class Catalog:
         self.group_variations = group_variations
         self.ttl = ttl
         self.updated_at = 0.0
+        self.stats: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._clear()
 
@@ -339,13 +340,19 @@ class Catalog:
 
     def load(self, products_raw: list[dict], categories_raw: list[dict]) -> None:
         variants: list[Variant] = []
+        stats = {"raw": len(products_raw), "no_price": 0, "no_stock": 0, "with_photo": 0}
         for raw in products_raw:
             v = parse_product(raw, self.shop_ids)
             if v is None:
+                stats["no_price"] += 1
                 continue
             if self.hide_out_of_stock and v.stock <= 0:
+                stats["no_stock"] += 1
                 continue
+            if v.photos:
+                stats["with_photo"] += 1
             variants.append(v)
+        self.stats = stats
 
         groups = group_variants(variants, self.group_variations)
         cats = build_categories(categories_raw, products_raw)

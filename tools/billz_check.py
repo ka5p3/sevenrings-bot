@@ -60,7 +60,12 @@ async def main() -> int:
                 print(f"⚠️ Ключ BILLZ принят, но запрос данных отклонён: HTTP {err.status} — {err.message[:150]}")
                 print("   Проверьте права роли этого ключа в BILLZ (Настройки → Компания → Ключи интеграции).")
                 return 2
+            st = catalog.stats
             print(f"✓ BILLZ подключён: {len(catalog.groups)} карточек в наличии, {len(catalog.categories)} категорий")
+            print(f"   Из BILLZ получено товаров: {st.get('raw')} (BILLZ сообщает всего: {client.products_total}, "
+                  f"страниц: {client.products_pages})")
+            print(f"   Отсеяно: без цены — {st.get('no_price')}, без остатка — {st.get('no_stock')}; "
+                  f"с фото — {st.get('with_photo')}")
             return 0
         finally:
             await client.close()

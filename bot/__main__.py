@@ -45,6 +45,7 @@ async def main() -> None:
     catalog = Catalog(
         billz,
         shop_ids=settings.shop_ids,
+        shop_names=settings.shop_names,
         hide_out_of_stock=settings.hide_out_of_stock,
         group_variations=settings.group_variations,
         ttl=settings.catalog_ttl,

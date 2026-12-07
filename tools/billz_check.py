@@ -43,6 +43,7 @@ async def main() -> int:
         print("Укажите BILLZ_SECRET_TOKEN в .env (BILLZ → Настройки компании → Ключи интеграций).")
         return 1
     shop_ids = tuple(x.strip() for x in os.getenv("BILLZ_SHOP_IDS", "").split(",") if x.strip())
+    shop_names = tuple(x.strip() for x in os.getenv("BILLZ_SHOP_NAMES", "").split(",") if x.strip())
     client = BillzClient(secret, os.getenv("BILLZ_BASE_URL", "https://api-admin.billz.ai"))
     if os.getenv("BILLZ_CHECK_BRIEF") == "1":
         # Краткий режим для журналов GitHub: без названий товаров и id, сам ключ не выводится.
@@ -54,7 +55,7 @@ async def main() -> int:
                 print(f"   Длина вставленного ключа: {len(secret)} симв. {key_hint(secret)}")
                 return 2
             try:
-                catalog = Catalog(client, shop_ids=shop_ids)
+                catalog = Catalog(client, shop_ids=shop_ids, shop_names=shop_names)
                 await catalog.refresh()
             except BillzError as err:
                 print(f"⚠️ Ключ BILLZ принят, но запрос данных отклонён: HTTP {err.status} — {err.message[:150]}")
@@ -82,7 +83,7 @@ async def main() -> int:
             print(f"• {pt.get('name')}: {pt.get('id')}{cash}")
 
         line("Каталог")
-        catalog = Catalog(client, shop_ids=shop_ids)
+        catalog = Catalog(client, shop_ids=shop_ids, shop_names=shop_names)
         await catalog.refresh()
         print(f"Карточек в наличии: {len(catalog.groups)} (вариантов: {len(catalog.variant_by_id)})")
         print(f"Категорий с товарами: {len(catalog.categories)}")

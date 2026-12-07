@@ -25,6 +25,11 @@ class TgUser:
 @dataclass
 class Chat:
     id: int
+    title: str = ""
+
+    @property
+    def type(self) -> str:
+        return "private" if self.id > 0 else "supergroup"
 
 
 @dataclass

@@ -130,20 +130,34 @@ async def open_cart(target: Message | CallbackQuery, *, catalog: Catalog, db: Da
 
 
 # ---------------------------------------------------------------- кэшбек
-async def cashback_for(phone: str | None, billz: BillzClient, cache: CashbackCache) -> tuple[str | None, int | None]:
-    """(id клиента BILLZ, баланс). Баланс None — не удалось проверить."""
-    if not phone:
+async def cashback_for(phone: str | None, billz: BillzClient, cache: CashbackCache,
+                       client_id: str | None = None) -> tuple[str | None, int | None]:
+    """(id клиента BILLZ, баланс). Баланс None — не удалось проверить.
+
+    Если клиент уже привязан (client_id), баланс берём по id: только что созданный
+    клиент может ещё не находиться поиском по телефону.
+    """
+    key = phone or client_id
+    if not key:
         return None, None
-    cached = cache.get(phone)
+    cached = cache.get(key)
     if cached:
         return cached
-    try:
-        client_id, balance = await billz.get_cashback_balance(phone)
-    except Exception:
-        log.exception("Не удалось получить кэшбек из BILLZ")
+    result: tuple[str | None, int] | None = None
+    if client_id:
+        try:
+            result = client_id, await billz.get_client_balance(client_id)
+        except Exception:
+            log.warning("BILLZ: баланс по id клиента не получен, ищу по телефону")
+    if result is None and phone:
+        try:
+            result = await billz.get_cashback_balance(phone)
+        except Exception:
+            log.exception("Не удалось получить кэшбек из BILLZ")
+    if result is None:
         return None, None
-    cache.put(phone, client_id, balance)
-    return client_id, balance
+    cache.put(key, *result)
+    return result
 
 
 # ---------------------------------------------------------------- мои заказы
@@ -165,7 +179,8 @@ async def open_orders(
     page = max(0, min(page, pages - 1))
     orders = db.user_orders(uid, ORDERS_PER_PAGE, page * ORDERS_PER_PAGE)
     user = db.get_user(uid) or {}
-    client_id, balance = await cashback_for(user.get("phone"), billz, cashback_cache)
+    client_id, balance = await cashback_for(user.get("phone"), billz, cashback_cache,
+                                            client_id=user.get("billz_client_id"))
     await show(
         target,
         T.orders_list(total, balance if client_id else None, settings.currency),

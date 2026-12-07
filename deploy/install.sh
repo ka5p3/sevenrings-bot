@@ -32,6 +32,9 @@ elif [ ! -f "$DIR/.env" ]; then
   echo "▸ Ключи"
   (cd "$DIR" && .venv/bin/python -m tools.set_secrets < /dev/tty)
 fi
+if [ -f "$DIR/deploy/settings.env" ] && [ -f "$DIR/.env" ]; then
+  (cd "$DIR" && .venv/bin/python -m tools.set_secrets --apply deploy/settings.env)
+fi
 chown -R shopbot:shopbot "$DIR"
 chmod 600 "$DIR/.env"
 

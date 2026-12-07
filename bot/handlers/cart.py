@@ -1,7 +1,7 @@
 """Корзина: +/−, удалить, очистить, открыть товар, перейти к оформлению."""
 from __future__ import annotations
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
@@ -15,6 +15,7 @@ from ..services import cart_lines
 from . import checkout
 
 router = Router(name="cart")
+router.message.filter(F.chat.type == "private")
 
 
 @router.callback_query(CartOp.filter())

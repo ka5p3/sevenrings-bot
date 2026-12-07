@@ -139,3 +139,13 @@ def test_ensure_fresh_serves_cache_and_survives_billz_outage():
     empty = Catalog(billz, shop_ids=(SHOP,))
     with pytest.raises(RuntimeError):
         asyncio.run(empty.ensure_fresh())  # данных нет совсем — ошибка наружу
+
+
+def test_shop_filter_by_name():
+    every = Catalog(FakeBillz())
+    asyncio.run(every.refresh())
+    assert "Другой магазин" in [g.name for g in every.groups]
+    only_store = Catalog(FakeBillz(), shop_names=("7RINGS",))
+    asyncio.run(only_store.refresh())
+    names = [g.name for g in only_store.groups]
+    assert "Другой магазин" not in names and "Серьги Luna" in names

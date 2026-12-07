@@ -13,11 +13,12 @@ BTN_CART = "🛒 Корзина"
 BTN_ORDERS = "📦 Мои заказы"
 BTN_SEARCH = "🔎 Поиск"
 BTN_SUPPORT = "💬 Поддержка"
-BTN_CANCEL = "✖️ Отменить оформление"
+BTN_CASHBACK = "💎 Кэшбек"
+BTN_CANCEL = "✖️ Отмена"
 BTN_SEND_PHONE = "📱 Отправить мой номер"
 BTN_SEND_LOCATION = "📍 Отправить геолокацию"
 
-MENU_BUTTONS = {BTN_CATALOG, BTN_CATEGORIES, BTN_CART, BTN_ORDERS, BTN_SEARCH, BTN_SUPPORT}
+MENU_BUTTONS = {BTN_CATALOG, BTN_CATEGORIES, BTN_CART, BTN_ORDERS, BTN_SEARCH, BTN_SUPPORT, BTN_CASHBACK}
 
 # ---------------------------------------------------------------- справочники
 STATUS = {
@@ -91,6 +92,7 @@ def welcome(shop: str, tagline: str, first_name: str) -> str:
         "🛍 <b>Каталог</b> — все товары подряд",
         "🗂 <b>Категории</b> — по разделам и подкатегориям",
         "🔎 <b>Поиск</b> — просто напишите название или артикул",
+        "💎 <b>Кэшбек</b> — копите бонусы с каждой покупки",
     ]
     return "\n".join(lines)
 
@@ -240,7 +242,8 @@ def payment_screen(n: int, total: int, subtotal: int, cashback_available: int | 
 def no_cashback(found: bool) -> str:
     if not found:
         return ("Карта клиента с вашим номером пока не найдена. "
-                "Кэшбек начисляется с покупок в магазине — после первой покупки он появится здесь.")
+                "Зарегистрируйтесь в программе лояльности кнопкой «💎 Кэшбек» в меню — "
+                "и кэшбек начнёт копиться с покупок.")
     return "Кэшбек пока не накоплен. Он начисляется с каждой покупки и хранится в вашей карте клиента."
 
 
@@ -367,3 +370,42 @@ def admin_order(order: dict, user: dict | None, currency: str, pickup_address: s
     if order.get("billz_order_id"):
         lines.append(f"BILLZ: проведён ✓ <code>{h(order['billz_order_id'])}</code>")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- программа лояльности
+def loyalty_intro(shop: str) -> str:
+    return (
+        f"<b>Программа лояльности {h(shop)}</b>\n\n"
+        "Копите кэшбек с каждой покупки — в магазине и здесь, в боте — "
+        "и оплачивайте им следующие заказы.\n\n"
+        "Чтобы зарегистрироваться, нажмите «📱 Отправить мой номер» внизу."
+    )
+
+
+LOYALTY_ASK_FIRST = "Как вас зовут? Напишите имя 🙂"
+LOYALTY_ASK_LAST = "И фамилию, пожалуйста."
+LOYALTY_SKIP = "Пропустить"
+LOYALTY_OWN_CONTACT = "Отправьте, пожалуйста, свой номер — кнопкой «📱 Отправить мой номер» внизу."
+LOYALTY_UNAVAILABLE = "Не получилось связаться с программой лояльности. Попробуйте чуть позже 🙏"
+LOYALTY_CANCELLED = "Регистрацию можно пройти в любой момент — кнопка «💎 Кэшбек» в меню."
+
+
+def loyalty_card(name: str, phone: str, balance: int | None, currency: str, new: bool = False) -> str:
+    lines = [f"<b>Готово, {h(name)}!</b> 🎉" if new else "<b>Мой кэшбек</b>", ""]
+    if new:
+        lines += ["Вы участник программы лояльности.", ""]
+    lines.append(f"💎 На счёте: <b>{money(balance, currency)}</b>" if balance is not None
+                 else "💎 Баланс сейчас недоступен — загляните чуть позже")
+    lines += [
+        f"📞 Карта привязана к номеру {h(phone)}",
+        "",
+        "Кэшбек начисляется с покупок и списывается при оформлении заказа.",
+    ]
+    return "\n".join(lines)
+
+
+def group_connected(title: str, chat_id: int, is_admin_chat: bool) -> str:
+    text = f"👋 Бот подключён к группе «{h(title)}».\nID группы: <code>{chat_id}</code>"
+    if is_admin_chat:
+        return text + "\n\nНовые заказы будут приходить сюда ✓"
+    return text + "\n\nЧтобы заказы приходили сюда, этот ID нужно указать в настройках бота (ADMIN_CHAT_ID)."

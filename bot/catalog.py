@@ -128,22 +128,28 @@ class Category:
 # ---------------------------------------------------------------------------
 # Разбор ответа BILLZ
 # ---------------------------------------------------------------------------
-def parse_product(raw: dict, shop_ids: Iterable[str] = ()) -> Variant | None:
+def parse_product(raw: dict, shop_ids: Iterable[str] = (), shop_names: Iterable[str] = ()) -> Variant | None:
     pid = raw.get("id")
     if not pid:
         return None
-    shops = set(shop_ids)
+    ids = set(shop_ids)
+    names = {n.casefold() for n in shop_names}
+
+    def shop_ok(entry: dict) -> bool:
+        if not ids and not names:
+            return True
+        return entry.get("shop_id") in ids or str(entry.get("shop_name") or "").strip().casefold() in names
 
     stock = 0.0
     for m in raw.get("shop_measurement_values") or []:
-        if shops and m.get("shop_id") not in shops:
+        if not shop_ok(m):
             continue
         stock += _num(m.get("active_measurement_value"))
 
     price: float | None = None
     old_price: float | None = None
     for sp in raw.get("shop_prices") or []:
-        if shops and sp.get("shop_id") not in shops:
+        if not shop_ok(sp):
             continue
         retail = _num(sp.get("retail_price"))
         if retail <= 0:
@@ -276,12 +282,14 @@ class Catalog:
         source: ProductSource,
         *,
         shop_ids: Iterable[str] = (),
+        shop_names: Iterable[str] = (),
         hide_out_of_stock: bool = True,
         group_variations: bool = True,
         ttl: int = 300,
     ) -> None:
         self.source = source
         self.shop_ids = tuple(shop_ids)
+        self.shop_names = tuple(shop_names)
         self.hide_out_of_stock = hide_out_of_stock
         self.group_variations = group_variations
         self.ttl = ttl
@@ -342,7 +350,7 @@ class Catalog:
         variants: list[Variant] = []
         stats = {"raw": len(products_raw), "no_price": 0, "no_stock": 0, "with_photo": 0}
         for raw in products_raw:
-            v = parse_product(raw, self.shop_ids)
+            v = parse_product(raw, self.shop_ids, self.shop_names)
             if v is None:
                 stats["no_price"] += 1
                 continue

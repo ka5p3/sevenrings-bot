@@ -17,6 +17,7 @@ from ..db import Database
 from ..services import CashbackCache
 
 router = Router(name="menu")
+router.message.filter(F.chat.type == "private")
 
 
 async def _leave_checkout(state: FSMContext) -> None:
@@ -122,15 +123,9 @@ async def cb_noop(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
-@router.message(Command("id"))
-async def cmd_id(message: Message) -> None:
-    await message.answer(
-        f"chat_id: <code>{message.chat.id}</code>\nuser_id: <code>{message.from_user.id}</code>"
-    )
-
-
 # ---------------------------------------------------------------- поиск (любой текст вне оформления)
 search_router = Router(name="search")
+search_router.message.filter(F.chat.type == "private")
 
 
 @search_router.message(StateFilter(None), F.text, ~F.text.startswith("/"))

@@ -25,7 +25,7 @@ def main_menu() -> ReplyKeyboardMarkup:
         keyboard=[
             [KeyboardButton(text=T.BTN_CATALOG), KeyboardButton(text=T.BTN_CATEGORIES)],
             [KeyboardButton(text=T.BTN_CART), KeyboardButton(text=T.BTN_ORDERS)],
-            [KeyboardButton(text=T.BTN_SEARCH), KeyboardButton(text=T.BTN_SUPPORT)],
+            [KeyboardButton(text=T.BTN_CASHBACK), KeyboardButton(text=T.BTN_SUPPORT)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -33,10 +33,16 @@ def main_menu() -> ReplyKeyboardMarkup:
     )
 
 
-def phone_request(saved_phone: str | None) -> ReplyKeyboardMarkup:
+def phone_request(saved_phone: str | None = None) -> ReplyKeyboardMarkup:
     rows = [[KeyboardButton(text=T.BTN_SEND_PHONE, request_contact=True)]]
     if saved_phone:
         rows.append([KeyboardButton(text=saved_phone)])
+    rows.append([KeyboardButton(text=T.BTN_CANCEL)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, one_time_keyboard=True)
+
+
+def answer_options(*options: str) -> ReplyKeyboardMarkup:
+    rows = [[KeyboardButton(text=o)] for o in options if o]
     rows.append([KeyboardButton(text=T.BTN_CANCEL)])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, one_time_keyboard=True)
 

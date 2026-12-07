@@ -43,3 +43,7 @@ class Message:
 
 class CallbackQuery:
     pass
+
+
+class ChatMemberUpdated:
+    pass

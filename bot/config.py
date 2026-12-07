@@ -46,6 +46,7 @@ class Settings:
     billz_secret: str
     billz_base_url: str
     shop_ids: tuple[str, ...]          # пусто = все магазины компании
+    shop_names: tuple[str, ...]        # или по названиям магазинов в BILLZ (например, 7rings)
     catalog_ttl: int                   # как часто обновлять каталог, сек
     hide_out_of_stock: bool
     group_variations: bool
@@ -65,7 +66,9 @@ class Settings:
     welcome_photo: str | None
     currency: str
     delivery_enabled: bool
+    pickup_enabled: bool
     pickup_address: str
+    loyalty_enabled: bool
 
     # --- Прочее ---
     db_path: Path
@@ -93,6 +96,7 @@ def load_settings() -> Settings:
         billz_secret=secret,
         billz_base_url=_str("BILLZ_BASE_URL", "https://api-admin.billz.ai"),
         shop_ids=shop_ids,
+        shop_names=tuple(n.casefold() for n in _list("BILLZ_SHOP_NAMES")),
         catalog_ttl=_int("CATALOG_TTL", 300) or 300,
         hide_out_of_stock=_bool("HIDE_OUT_OF_STOCK", True),
         group_variations=_bool("GROUP_VARIATIONS", True),
@@ -116,6 +120,8 @@ def load_settings() -> Settings:
         welcome_photo=_str("WELCOME_PHOTO") or None,
         currency=_str("CURRENCY", "сум"),
         delivery_enabled=_bool("DELIVERY_ENABLED", True),
+        pickup_enabled=_bool("PICKUP_ENABLED", True),
         pickup_address=_str("PICKUP_ADDRESS", ""),
+        loyalty_enabled=_bool("LOYALTY_ENABLED", True),
         db_path=Path(_str("DB_PATH", "data/shop.db")),
     )

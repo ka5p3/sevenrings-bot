@@ -6,7 +6,7 @@ import logging
 from aiogram import Bot, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import keyboards as K
 from .. import texts as T
@@ -152,3 +152,27 @@ async def cmd_reload(message: Message, catalog: Catalog, settings: Settings) -> 
         f"✓ Каталог обновлён\nКарточек: {len(catalog.groups)} · вариантов: {len(catalog.variant_by_id)} · "
         f"категорий: {len(catalog.categories)}"
     )
+
+
+@router.message(Command("id"))
+async def cmd_id(message: Message) -> None:
+    await message.answer(
+        f"chat_id: <code>{message.chat.id}</code>\nuser_id: <code>{message.from_user.id}</code>"
+    )
+
+
+@router.my_chat_member()
+async def bot_added_to_group(event: ChatMemberUpdated, settings: Settings) -> None:
+    """Когда бота добавляют в группу, он сам пишет её ID — так проще настроить ADMIN_CHAT_ID."""
+    if event.chat.type not in ("group", "supergroup"):
+        return
+    if event.new_chat_member.status not in ("member", "administrator"):
+        return
+    log.info("Бота добавили в группу «%s», chat_id=%s", event.chat.title, event.chat.id)
+    try:
+        await event.bot.send_message(
+            event.chat.id,
+            T.group_connected(event.chat.title or "", event.chat.id, event.chat.id == settings.admin_chat_id),
+        )
+    except TelegramAPIError:
+        log.warning("Не удалось написать в группу %s", event.chat.id)

@@ -9,6 +9,10 @@ class _Observer:
     def __init__(self, kind):
         self.kind = kind
         self.handlers = []
+        self.router_filters = ()
+
+    def filter(self, *filters):
+        self.router_filters = self.router_filters + filters
 
     def __call__(self, *filters, **kw):
         def deco(func):
@@ -26,6 +30,7 @@ class Router:
         self.message = _Observer("message")
         self.callback_query = _Observer("callback_query")
         self.errors = _Observer("errors")
+        self.my_chat_member = _Observer("my_chat_member")
 
 
 class Dispatcher(Router):
@@ -48,7 +53,10 @@ class Dispatcher(Router):
         from .filters import match
         current = await state.get_state()
         for router in self.routers:
-            for filters, func in getattr(router, kind).handlers:
+            observer = getattr(router, kind)
+            if not all(match(f, event, current) for f in observer.router_filters):
+                continue
+            for filters, func in observer.handlers:
                 extra = {}
                 ok = True
                 for f in filters:

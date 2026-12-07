@@ -3,6 +3,7 @@ from __future__ import annotations
 
 SHOP = "11111111-1111-1111-1111-111111111111"
 SHOP2 = "22222222-2222-2222-2222-222222222222"
+SHOP_NAMES = {SHOP: "7rings", SHOP2: "Склад"}
 
 CAT_JEWELRY = "c0000000-0000-0000-0000-000000000001"
 CAT_RINGS = "c0000000-0000-0000-0000-000000000002"
@@ -32,9 +33,9 @@ def product(pid, name, price, stock, cats, *, parent=None, attrs=(), photos=0, p
             {"attribute_id": "a", "attribute_value_id": "b", "attribute_name": n, "attribute_value": v}
             for n, v in attrs
         ],
-        "shop_measurement_values": [{"shop_id": shop, "shop_name": "Main", "active_measurement_value": stock}],
+        "shop_measurement_values": [{"shop_id": shop, "shop_name": SHOP_NAMES[shop], "active_measurement_value": stock}],
         "shop_prices": [{
-            "shop_id": shop, "shop_name": "Main", "retail_price": price, "retail_currency": "UZS",
+            "shop_id": shop, "shop_name": SHOP_NAMES[shop], "retail_price": price, "retail_currency": "UZS",
             "supply_price": 0, "supply_currency": "", "promo_price": promo or 0,
             "promos": [{"id": "p", "name": "Sale", "discount_type": "PERCENTAGE", "discount_value": 10}] if promo else [],
         }],
@@ -79,6 +80,8 @@ class FakeBillz:
         self.products = PRODUCTS if products is None else products
         self.categories = CATEGORIES if categories is None else categories
         self.clients = clients or {}
+        self.pending = {}  # созданы, но ещё не находятся поиском (как в настоящем BILLZ)
+        self.created = None
         self.calls: list[str] = []
         self.sales: list[dict] = []
 
@@ -95,6 +98,26 @@ class FakeBillz:
         tail = "".join(c for c in phone if c.isdigit())[-9:]
         client = self.clients.get(tail)
         return (client["id"], client["balance"]) if client else (None, 0)
+
+    async def find_client_by_phone(self, phone):
+        self.calls.append(f"find:{phone}")
+        tail = "".join(c for c in phone if c.isdigit())[-9:]
+        return self.clients.get(tail)
+
+    async def create_client(self, first_name, last_name, phone):
+        self.calls.append(f"create:{first_name}|{last_name}|{phone}")
+        tail = "".join(c for c in phone if c.isdigit())[-9:]
+        new_id = f"client-new-{len(self.clients) + 1}"
+        self.created = (first_name, last_name, phone)
+        self.pending[tail] = {"id": new_id, "balance": 0, "first_name": first_name}
+        return new_id
+
+    async def get_client_balance(self, client_id):
+        self.calls.append(f"balance:{client_id}")
+        for c in list(self.clients.values()) + list(self.pending.values()):
+            if c["id"] == client_id:
+                return c["balance"]
+        raise RuntimeError("unknown client")
 
     async def create_sale(self, **kwargs):
         self.sales.append(kwargs)

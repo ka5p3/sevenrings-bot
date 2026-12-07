@@ -25,6 +25,7 @@ from ..ui import show
 from .admin import post_order
 
 router = Router(name="checkout")
+router.message.filter(F.chat.type == "private")
 log = logging.getLogger(__name__)
 
 
@@ -144,6 +145,12 @@ async def _after_phone(message: Message, state: FSMContext, db: Database, settin
     await _save(state, co)
     await message.answer(f"✓ Номер: {pretty_phone(phone)}", reply_markup=K.main_menu())
 
+    if settings.delivery_enabled and not settings.pickup_enabled:
+        co["delivery"] = "delivery"
+        await _save(state, co)
+        await state.set_state(CO.address)
+        await message.answer(T.ask_address(2, _steps(settings)), reply_markup=K.location_request())
+        return
     if settings.delivery_enabled:
         await state.set_state(CO.delivery)
         await message.answer(T.ask_delivery(2, _steps(settings), settings.pickup_address), reply_markup=K.delivery(True))
@@ -223,7 +230,9 @@ async def _payment(target: Message | CallbackQuery, *, uid: int, state: FSMConte
         return
     co = await _co(state)
     if "cb_balance" not in co:  # проверяем кэшбек в BILLZ один раз за оформление
-        client_id, balance = await screens.cashback_for(co.get("phone"), billz, cashback_cache)
+        user = db.get_user(uid) or {}
+        linked = user.get("billz_client_id") if user.get("phone") == co.get("phone") else None
+        client_id, balance = await screens.cashback_for(co.get("phone"), billz, cashback_cache, client_id=linked)
         co.update(cb_client=client_id, cb_balance=balance)
     usable = _usable(co, subtotal, settings)
     used = min(int(co.get("cb_used") or 0), usable)

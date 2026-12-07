@@ -1,7 +1,7 @@
 """Мои заказы: список, детали, повтор заказа."""
 from __future__ import annotations
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.types import CallbackQuery
 
 from .. import keyboards as K
@@ -16,6 +16,7 @@ from ..services import CashbackCache
 from ..ui import show
 
 router = Router(name="orders")
+router.message.filter(F.chat.type == "private")
 
 
 @router.callback_query(Orders.filter())

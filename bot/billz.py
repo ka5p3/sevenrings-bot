@@ -219,6 +219,28 @@ class BillzClient:
             balance = 0
         return client.get("id"), max(balance, 0)
 
+    async def create_client(self, first_name: str, last_name: str, phone: str) -> str:
+        """Создаёт клиента (карту лояльности). Дубли BILLZ не проверяет — сначала ищите по телефону."""
+        body = await self.request(
+            "POST",
+            "/v1/client",
+            json={"first_name": first_name, "last_name": last_name, "phone_number": "+" + _digits(phone)},
+        )
+        client_id = _extract_id(body)
+        if not client_id:
+            raise BillzError(200, "BILLZ не вернул id клиента", body)
+        return client_id
+
+    async def get_client_balance(self, client_id: str) -> int:
+        body = await self.request("GET", f"/v1/customer/{client_id}")
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        if isinstance(data, dict) and isinstance(data.get("customer"), dict):
+            data = data["customer"]
+        try:
+            return max(int(float((data or {}).get("balance") or 0)), 0)
+        except (TypeError, ValueError):
+            return 0
+
     # -------------------------------------------------------------- reference
     async def get_shops(self) -> list[dict]:
         body = await self.request("GET", "/v1/shop", params={"limit": 100, "page": 1})

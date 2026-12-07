@@ -23,7 +23,8 @@ def make_settings(tmp: Path, **over):
         billz_payment_types={"cash": "pt-cash", "payme": "pt-payme", "click": "pt-click"},
         cashback_max_percent=100, shop_name="Seven Rings", shop_tagline="Официальный магазин · Ташкент",
         support_username="@sevenringstashkent", support_phone="+998 97 775 97 00", welcome_photo=None,
-        currency="сум", delivery_enabled=True, pickup_address="Ташкент, ТЦ Next, 1 этаж",
+        currency="сум", delivery_enabled=True, pickup_enabled=True, pickup_address="Ташкент, ТЦ Next, 1 этаж",
+        shop_names=(), loyalty_enabled=True,
         db_path=tmp / "shop.db",
     )
     base.update(over)
@@ -264,5 +265,100 @@ def test_broken_photo_falls_back_to_text(tmp_path):
         user = Client(dp, bot, TgUser(99, "Лола"), verbose=False)
         await user.text(T.BTN_CATALOG)
         assert "Кольцо Broken" in body(bot.last(99)) and not bot.last(99).photo
+
+    asyncio.run(scenario())
+
+
+def test_loyalty_registration_new_client(tmp_path):
+    from bot import texts as T
+
+    from .tg_emulator import Client, TgUser
+
+    async def scenario():
+        dp, bot, db, billz = setup(tmp_path)
+        user = Client(dp, bot, TgUser(55, "Мадина", "Юсупова"), verbose=False)
+        await user.text("/start")
+        assert await user.text(T.BTN_CASHBACK) == "msg_loyalty"
+        assert "Программа лояльности" in body(bot.last(55))
+        assert await user.contact("+998 90 123 45 67", own=False) == "reg_contact"
+        assert "свой номер" in body(bot.last(55))  # чужой контакт не принимаем
+        await user.contact("998901234567")
+        assert await user.state.get_state() == "Reg:first"
+        await user.text("Мадина")
+        assert await user.text(T.LOYALTY_SKIP) == "reg_last"
+        assert billz.created == ("Мадина", "", "+998901234567")
+        card = body(bot.last(55)).replace("\u00a0", " ")
+        assert "Готово, Мадина!" in card and "На счёте: 0 сум" in card
+        assert db.get_user(55)["billz_client_id"] == "client-new-2"
+        # повторный вход — сразу карта, без регистрации; баланс по id (поиском клиента ещё не видно)
+        billz.pending["901234567"]["balance"] = 12000
+        dp.workflow["cashback_cache"]._data.clear()
+        await user.text(T.BTN_CASHBACK)
+        assert "На счёте: 12 000 сум" in body(bot.last(55)).replace("\u00a0", " ")
+
+    asyncio.run(scenario())
+
+
+def test_loyalty_existing_client_is_linked(tmp_path):
+    from bot import texts as T
+
+    from .tg_emulator import Client, TgUser
+
+    async def scenario():
+        dp, bot, db, billz = setup(tmp_path)
+        user = Client(dp, bot, TgUser(56, "Азиз"), verbose=False)
+        await user.text(T.BTN_CASHBACK)
+        await user.contact("998977759700")
+        assert billz.created is None  # дубль не создаём
+        assert db.get_user(56)["billz_client_id"] == "client-1"
+        assert "На счёте: 45 000 сум" in body(bot.last(56)).replace("\u00a0", " ")
+        assert await user.state.get_state() is None
+
+    asyncio.run(scenario())
+
+
+def test_group_chat_is_quiet_and_join_notice(tmp_path):
+    from .tg_emulator import Chat, Client, TgUser
+
+    async def scenario():
+        dp, bot, db, billz = setup(tmp_path)
+        member = Client(dp, bot, TgUser(77, "Менеджер"), chat_id=ADMIN_CHAT, verbose=False)
+        assert await member.text("привет всем") is None  # бот не ищет товары по сообщениям группы
+        assert await member.text("/start") is None
+        assert await member.text("/id") == "cmd_id"
+        assert str(ADMIN_CHAT) in body(bot.last(ADMIN_CHAT))
+
+        class Event:
+            pass
+
+        event = Event()
+        event.chat = Chat(ADMIN_CHAT, "7rings заказы")
+        event.new_chat_member = type("M", (), {"status": "member"})()
+        event.bot = bot
+        assert await dp.feed("my_chat_member", event, member.state, bot) == "bot_added_to_group"
+        text = body(bot.last(ADMIN_CHAT))
+        assert "7rings заказы" in text and "Новые заказы будут приходить сюда" in text
+
+    asyncio.run(scenario())
+
+
+def test_delivery_without_pickup(tmp_path):
+    from bot import texts as T
+
+    from .tg_emulator import Client, TgUser
+
+    async def scenario():
+        dp, bot, db, billz = setup(tmp_path, pickup_enabled=False)
+        user = Client(dp, bot, TgUser(66, "Шахзода"), verbose=False)
+        await user.text(T.BTN_CATALOG)
+        await user.press("В корзину")
+        await user.text(T.BTN_CART)
+        await user.press("Оформить заказ")
+        await user.text("901112233")
+        assert await user.state.get_state() == "CO:address"  # выбора «самовывоз» нет
+        await user.text("Чиланзар, 9 квартал, дом 5")
+        await user.press("Наличными")
+        await user.press("Подтвердить заказ")
+        assert db.get_order(1001)["delivery"] == "delivery"
 
     asyncio.run(scenario())

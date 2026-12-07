@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InputMediaPhoto, Message
@@ -16,6 +16,7 @@ from ..config import Settings
 from ..db import Database
 
 router = Router(name="catalog")
+router.message.filter(F.chat.type == "private")
 log = logging.getLogger(__name__)
 
 

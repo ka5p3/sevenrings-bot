@@ -63,3 +63,10 @@ class Admin(CallbackData, prefix="ad"):
 
 class Menu(CallbackData, prefix="m"):
     a: str  # catalog | categories | cart | orders | support | contact
+
+
+class Bcast(CallbackData, prefix="bc"):
+    """Кнопки рассылки в группе менеджеров."""
+
+    id: int
+    a: str  # ask | go | back | test | cancel | stop

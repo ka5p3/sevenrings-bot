@@ -59,3 +59,7 @@ class WebAppInfo(_Obj):
 
 class MenuButtonWebApp(_Obj):
     pass
+
+
+class ForceReply(_Obj):
+    pass

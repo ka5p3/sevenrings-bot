@@ -12,6 +12,9 @@
   const FORM_KEY = "sr-form-v1";
   const SORT_KEY = "sr-sort-v1";
   const HIST_KEY = "sr-hist-v1";
+  const THEME_KEY = "sr-theme-v1";
+  // Тема в профиле: светлая, тёмная или как в Telegram (по умолчанию)
+  const THEMES = [["light", "Светлая"], ["dark", "Тёмная"], ["auto", "Как в Telegram"]];
   const PAGE = 24;
   const PAY = { payme: "Payme", click: "Click", cash: "Наличными", cashback: "Кэшбеком" };
   const METHODS = ["payme", "click", "cash"]; // чем оплатить заказ или остаток после кэшбека
@@ -36,6 +39,7 @@
     q: "",
     sort: loadJSON(SORT_KEY, ""),
     hist: loadJSON(HIST_KEY, "buys"),
+    theme: loadJSON(THEME_KEY, "auto"),
     histFrom: "",
     picked: {},
     pending: false,
@@ -281,8 +285,10 @@
   function onMain() { if (mainSpec && !mainSpec.progress) mainSpec.onClick(); }
 
   function applyTheme() {
-    const dark = tg && tg.colorScheme ? tg.colorScheme === "dark"
-      : window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
+    if (!THEMES.some(([k]) => k === state.theme)) state.theme = "auto";
+    const system = tg && tg.colorScheme ? tg.colorScheme === "dark"
+      : !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+    const dark = state.theme === "auto" ? system : state.theme === "dark";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     const bg = dark ? "#121317" : "#eef0f3";
     if (supports("6.1")) {
@@ -949,6 +955,9 @@
       <header class="hello"><h1>${esc(hello)}</h1>${u && u.phone ? `<p>${esc(u.phone)}</p>` : ""}</header>
       ${cash}
       ${me ? historyBlock(me) : ""}
+      <h2 class="section-h">Тема</h2>
+      <div class="seg three" role="radiogroup" aria-label="Тема оформления">${THEMES.map(([k, t]) =>
+        `<button type="button" role="radio" data-act="theme" data-val="${k}" aria-checked="${state.theme === k}">${t}</button>`).join("")}</div>
       <h2 class="section-h">Поддержка</h2>
       <div class="rows">
         ${s.url ? `<button type="button" data-act="support">Написать в Telegram<small>${esc(s.username)}</small></button>` : ""}
@@ -999,6 +1008,13 @@
       render();
     },
     myorders() { state.hist = "orders"; saveJSON(HIST_KEY, state.hist); goTab("profile"); },
+    theme(t) {
+      haptic.tap();
+      state.theme = t.dataset.val;
+      saveJSON(THEME_KEY, state.theme);
+      applyTheme();
+      render();
+    },
     sub(t) {
       haptic.tap();
       state.catSub[t.dataset.c] = t.dataset.k || null;

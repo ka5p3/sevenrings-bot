@@ -289,7 +289,10 @@ img { display: block; }
   height: 38px; border-radius: 10px; font-size: 14px; color: var(--muted);
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
 }
-.seg button[aria-selected="true"] { background: var(--bg); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line); }
+.seg button[aria-selected="true"], .seg button[aria-checked="true"] { background: var(--bg); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line); }
+.seg.three { grid-template-columns: repeat(3, 1fr); margin-top: 0; }
+.seg.three button { font-size: 13.5px; padding: 0 4px; line-height: 1.15; }
+.seg.three button[aria-checked="true"] { box-shadow: inset 0 0 0 1.5px var(--gold); }
 .seg i {
   font-style: normal; font-size: 11.5px; font-weight: 600; min-width: 20px; height: 20px; padding: 0 6px;
   border-radius: 999px; line-height: 20px; background: var(--line); color: var(--ink);

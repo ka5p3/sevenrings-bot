@@ -12,6 +12,7 @@ from ..catalog import Catalog, Group, short_key
 from ..config import Settings
 from ..db import Database
 from ..payments import PROVIDER_NAMES, create_payment_link
+from ..purchases import purchases_view
 from ..screens import cashback_for
 from ..services import CashbackCache, can_use_cashback, max_cashback, normalize_phone, pretty_phone
 from .subcats import split_by_type
@@ -133,12 +134,13 @@ def _order_view(order: dict) -> dict:
 
 
 async def me_payload(uid: int, tg_user: dict, *, db: Database, billz: BillzClient,
-                     cashback_cache: CashbackCache) -> dict:
+                     cashback_cache: CashbackCache, settings: Settings | None = None) -> dict:
     db.touch_user(uid, _full_name(tg_user), tg_user.get("username"))
     user = db.get_user(uid) or {}
     phone = user.get("phone") or ""
     verified = bool(user.get("phone_verified"))
     registered, balance, unavailable = bool(user.get("billz_client_id")), None, False
+    client_id = None
     if verified:
         client_id, balance = await cashback_for(phone, billz, cashback_cache, client_id=user.get("billz_client_id"))
         if client_id and not user.get("billz_client_id"):
@@ -146,6 +148,11 @@ async def me_payload(uid: int, tg_user: dict, *, db: Database, billz: BillzClien
         registered = registered or bool(client_id)
         # BILLZ не ответил: не предлагаем вступить — иначе у клиента появится вторая карта с нулём
         unavailable = not registered and balance is None
+    # История покупок — как и кэшбек, только по номеру, которым клиент поделился сам
+    purchases = purchases_view(
+        db, enabled=settings.purchases_enabled if settings else True, verified=verified, phone=phone,
+        client_ids=[user.get("billz_client_id"), client_id],
+    )
     return {
         "user": {
             "name": user.get("name") or _full_name(tg_user),
@@ -156,6 +163,7 @@ async def me_payload(uid: int, tg_user: dict, *, db: Database, billz: BillzClien
         },
         "cashback": {"registered": registered, "balance": balance, "unavailable": unavailable},
         "orders": [_order_view(o) for o in db.user_orders(uid, 20)],
+        "purchases": purchases,
     }
 
 
@@ -227,7 +235,10 @@ async def place_order(uid: int, tg_user: dict, data: dict, *, db: Database, cata
     if cashback >= subtotal > 0:
         payment = "cashback"
     elif payment not in ("payme", "click", "cash"):
-        raise ApiError(400, "bad_payment", "Выберите способ оплаты")
+        # кэшбек покрывает не всё (или баланс изменился) — остаток нужно оплатить Payme, Click или наличными
+        message = (f"Кэшбеком спишем {T.money(cashback, settings.currency)}. Выберите, как оплатить остаток "
+                   f"{T.money(subtotal - cashback, settings.currency)}" if cashback else "Выберите способ оплаты")
+        raise ApiError(400, "bad_payment", message, {"cashback": cashback})
 
     if not user.get("phone"):
         db.update_user(uid, phone=phone, phone_verified=0)
@@ -260,7 +271,7 @@ async def place_order(uid: int, tg_user: dict, data: dict, *, db: Database, cata
 
 # ---------------------------------------------------------------- программа лояльности
 async def register_loyalty(uid: int, tg_user: dict, data: dict, *, db: Database, billz: BillzClient,
-                           cashback_cache: CashbackCache) -> dict:
+                           cashback_cache: CashbackCache, settings: Settings | None = None) -> dict:
     user = db.get_user(uid) or {}
     phone = user.get("phone")
     if not (phone and user.get("phone_verified")):
@@ -278,4 +289,4 @@ async def register_loyalty(uid: int, tg_user: dict, data: dict, *, db: Database,
             raise ApiError(503, "billz_unavailable", "Программа лояльности сейчас недоступна. Попробуйте позже") from None
         db.update_user(uid, billz_client_id=client_id, name=" ".join(filter(None, [first, last])))
         cashback_cache.put(phone, client_id, 0)
-    return await me_payload(uid, tg_user, db=db, billz=billz, cashback_cache=cashback_cache)
+    return await me_payload(uid, tg_user, db=db, billz=billz, cashback_cache=cashback_cache, settings=settings)

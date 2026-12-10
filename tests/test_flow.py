@@ -464,7 +464,7 @@ def test_webapp_mode_points_chat_buttons_to_mini_app(tmp_path):
             count = len([m for m in bot.messages if m.chat.id == 78])
             await old.text(T.BTN_ORDERS)  # клавиатура уже снята — одно сообщение
             sent = [m for m in bot.messages if m.chat.id == 78]
-            assert len(sent) == count + 1 and web_url(sent[-1]) == "https://shop.test#profile"
+            assert len(sent) == count + 1 and web_url(sent[-1]) == "https://shop.test#profile/orders"
         finally:
             K.configure(None)
 

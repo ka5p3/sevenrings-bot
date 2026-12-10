@@ -10,8 +10,14 @@
   const $toast = document.getElementById("toast");
   const CART_KEY = "sr-cart-v1";
   const FORM_KEY = "sr-form-v1";
+  const SORT_KEY = "sr-sort-v1";
+  const HIST_KEY = "sr-hist-v1";
   const PAGE = 24;
   const PAY = { payme: "Payme", click: "Click", cash: "Наличными", cashback: "Кэшбеком" };
+  const METHODS = ["payme", "click", "cash"]; // чем оплатить заказ или остаток после кэшбека
+  const REST_WAY = { payme: "через Payme", click: "через Click", cash: "наличными при получении" };
+  const payLabel = (payment, cashback) =>
+    (cashback && payment !== "cashback" ? `Кэшбек + ${PAY[payment] || payment}` : PAY[payment] || payment);
 
   const state = {
     data: null,
@@ -28,7 +34,9 @@
     catSub: {},
     shownBy: {},
     q: "",
-    sort: "",
+    sort: loadJSON(SORT_KEY, ""),
+    hist: loadJSON(HIST_KEY, "buys"),
+    histFrom: "",
     picked: {},
     pending: false,
     lastOrder: null,
@@ -211,14 +219,39 @@
     prefilled = true;
   }
 
-  function cashbackInfo() {
+  // Можно ли оплатить заказ кэшбеком. kind: ok — можно; остальное — почему нельзя (подсказка в строке «Кэшбек»).
+  function cashbackState() {
     const me = state.me;
-    if (!me || !me.cashback.registered || !me.user.phone_verified) return null;
-    const balance = me.cashback.balance;
-    if (balance == null || balance <= 0) return null;
+    if (!inTelegram) return { kind: "off" };
+    if (!me) return { kind: state.meLoading ? "loading" : "unavailable" };
+    const u = me.user, c = me.cashback;
+    if (!u.phone_verified) return { kind: "need_phone" };
+    if (c.unavailable || (c.registered && c.balance == null)) return { kind: "unavailable" };
+    if (!c.registered) return { kind: "no_card" };
+    if (!(c.balance > 0)) return { kind: "zero", balance: 0, usable: 0 };
+    if (!samePhone(state.form.phone, u.phone)) return { kind: "other_phone", balance: c.balance, usable: 0 };
     const pct = state.data.cb_pct == null ? 100 : state.data.cb_pct;
     const limit = Math.floor((subtotal() * Math.max(0, Math.min(pct, 100))) / 100);
-    return { balance, usable: Math.max(0, Math.min(balance, limit)), samePhone: samePhone(state.form.phone, me.user.phone) };
+    const usable = Math.max(0, Math.min(c.balance, limit));
+    return { kind: usable > 0 ? "ok" : "no_limit", balance: c.balance, usable };
+  }
+  function cbHint(cb) {
+    switch (cb.kind) {
+      case "ok": return `На счёте ${plainMoney(cb.balance)}${cb.usable < cb.balance ? `, к этому заказу — до ${plainMoney(cb.usable)}` : ""}`;
+      case "loading": return "Проверяем баланс…";
+      case "need_phone": return "Подтвердите номер из Telegram, чтобы списать кэшбек";
+      case "no_card": return "Вы ещё не в программе лояльности — вступить можно в профиле";
+      case "zero": return `На счёте 0 ${state.data.currency} — кэшбек начисляется с покупок`;
+      case "other_phone": return `На счёте ${plainMoney(cb.balance)}. Списывается с номера ${state.me.user.phone} — нажмите, чтобы подставить его`;
+      case "no_limit": return "Этот заказ нельзя оплатить кэшбеком";
+      default: return "Баланс сейчас не загрузился — попробуйте чуть позже";
+    }
+  }
+  const usingCb = (cb) => cb.kind === "ok" && !!state.form.useCb;
+  function checkoutSig() {
+    const me = state.me;
+    const verified = !!(me && me.user.phone_verified && samePhone(state.form.phone, me.user.phone));
+    return `${verified}|${cashbackState().kind}`;
   }
 
   // ------------------------------------------------------------ главная кнопка
@@ -422,29 +455,27 @@
   }
 
   // ------------------------------------------------------------ сортировка
-  // «Новые» — по дате, когда товар появился в магазине (её запоминает бот); при равной дате — порядок BILLZ.
-  // Цена — та, что на карточке: самая низкая из вариантов в наличии.
+  // Кнопки над сеткой (и в каталоге, и в категориях). Повторное нажатие возвращает обычный порядок.
+  // «Новинки» — по дате, когда товар появился в магазине (её запоминает бот); товары без фото — после
+  // товаров с фото, при равной дате — порядок BILLZ. Цена — та, что на карточке: самая низкая в наличии.
   const SORTS = [
-    ["", "По умолчанию"],
-    ["new", "Сначала новые"],
-    ["old", "Сначала старые"],
-    ["asc", "Цена по возрастанию"],
-    ["desc", "Цена по убыванию"],
+    ["new", "Новинки", "Сначала новинки"],
+    ["asc", "Дешевле", "Сначала дешевле"],
+    ["desc", "Дороже", "Сначала дороже"],
   ];
+  const withPhoto = (p) => (p.i.length ? 1 : 0);
   const SORT_BY = {
-    new: (a, b) => b.t - a.t || a.ord - b.ord,
-    old: (a, b) => a.t - b.t || b.ord - a.ord,
+    new: (a, b) => withPhoto(b) - withPhoto(a) || b.t - a.t || a.ord - b.ord,
     asc: (a, b) => a.min - b.min || a.ord - b.ord,
     desc: (a, b) => b.min - a.min || a.ord - b.ord,
   };
+  if (!SORT_BY[state.sort]) state.sort = "";
   const sortList = (list) => (SORT_BY[state.sort] ? list.slice().sort(SORT_BY[state.sort]) : list);
   const SORT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m0 0-3-3m3 3 3-3M16 19V5m0 0-3 3m3-3 3 3"/></svg>';
 
-  function sortControl() {
-    const cur = SORTS.find(([k]) => k === state.sort) || SORTS[0];
-    return `<label class="sort${state.sort ? " on" : ""}">${SORT_ICON}<span>${state.sort ? esc(cur[1]) : "Сортировка"}</span>
-      <select id="sort" aria-label="Сортировка">${SORTS.map(([k, t]) =>
-        `<option value="${k}"${k === state.sort ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+  function sortChips() {
+    return `<div class="sorts" role="group" aria-label="Сортировка">${SORT_ICON}${SORTS.map(([k, t, full]) =>
+      `<button type="button" class="chip" data-act="sort" data-val="${k}" aria-pressed="${state.sort === k}" aria-label="${full}">${esc(t)}</button>`).join("")}</div>`;
   }
 
   let moreObserver = null;
@@ -459,7 +490,7 @@
     const shown = Math.min(n, state.shownBy[key] || PAGE);
     if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
     if (!n) { wrap.innerHTML = `<p class="empty-grid">${esc(emptyText || "Здесь пока пусто.")}</p>`; return; }
-    wrap.innerHTML = `<div class="count-line"><span>${head || `${n} ${plural(n, "товар", "товара", "товаров")}`}</span>${sortControl()}</div>
+    wrap.innerHTML = `${sortChips()}<div class="count-line"><span>${head || `${n} ${plural(n, "товар", "товара", "товаров")}`}</span></div>
       <div class="grid">${list.slice(0, shown).map(card).join("")}</div>
       ${n > shown ? '<div id="more" class="more" aria-hidden="true"></div>' : ""}`;
     state.shownBy[key] = shown;
@@ -611,24 +642,31 @@
   function viewCheckout() {
     if (!okLines().length) { go("cart", { replace: true }); return; }
     const d = state.data, f = state.form, me = state.me;
+    if (inTelegram && !me && !state.meLoading) refreshMe().then(() => route().name === "checkout" && render());
     if (!d.delivery) f.delivery = "pickup";
     else if (!d.pickup) f.delivery = "delivery";
     const sum = subtotal();
-    const cb = cashbackInfo();
-    const useCb = !!(cb && cb.samePhone && f.useCb && cb.usable > 0);
+    const cb = cashbackState();
+    const useCb = usingCb(cb);
     const cbAmount = useCb ? cb.usable : 0;
     const total = sum - cbAmount;
     const verified = !!(me && me.user.phone_verified && samePhone(f.phone, me.user.phone));
     const canShare = inTelegram && supports("6.9");
 
-    let cbBlock = "";
-    if (cb && cb.samePhone) {
-      cbBlock = `<div class="group"><button type="button" class="opt" role="switch" data-act="cb" aria-checked="${useCb}">
-        <span class="t">Списать кэшбек<small>На счёте ${money(cb.balance)}${cb.usable < cb.balance ? `, к этому заказу — до ${money(cb.usable)}` : ""}</small></span>
-        <span class="switch"></span></button></div>`;
-    } else if (cb && !cb.samePhone) {
-      cbBlock = `<p class="note">Кэшбек списывается только с подтверждённого номера ${esc(me.user.phone)}.</p>`;
-    }
+    // Кэшбек — первый способ оплаты: отмечаешь — сумма сразу уменьшается, остаток оплачивается Payme, Click или наличными.
+    const cbRow = cb.kind === "off" ? "" : `
+      <button type="button" class="opt pick${cb.kind === "ok" ? "" : " off"}" role="checkbox" data-act="cb"
+              aria-checked="${useCb}"${cb.kind === "ok" ? "" : ' aria-disabled="true"'}>
+        <span class="box"></span><span class="t">Кэшбек<small>${esc(cbHint(cb))}</small></span>
+        ${useCb ? `<b class="minus">−${money(cbAmount)}</b>` : ""}</button>`;
+    const methods = `<div role="radiogroup" aria-label="${useCb ? "Чем оплатить остаток" : "Способ оплаты"}">
+      ${opt("pay", "payme", f.payment === "payme", "Payme", "Ссылка на оплату придёт в чат")}
+      ${opt("pay", "click", f.payment === "click", "Click", "Ссылка на оплату придёт в чат")}
+      ${opt("pay", "cash", f.payment === "cash", "Наличными", f.delivery === "pickup" ? "При получении в магазине" : "Курьеру при получении")}
+    </div>`;
+    let payBlock = methods;
+    if (useCb && total <= 0) payBlock = '<p class="rest">Кэшбека хватает на весь заказ — доплачивать не нужно.</p>';
+    else if (useCb) payBlock = `<p class="rest">Остаток <b>${money(total)}</b> — чем оплатить?</p>${methods}`;
 
     $app.innerHTML = `
       <h1 class="h1">Оформление</h1>
@@ -646,14 +684,12 @@
         ${f.delivery === "delivery" ? field("address", "Адрес доставки", f.address, { area: true, ph: "Район, улица, дом, ориентир" }) : ""}
         ${field("comment", "Комментарий", f.comment, { area: true, rows: 1, ph: "Удобное время, подъезд, пожелания" })}
       </div>
-      <div class="group" role="radiogroup" aria-label="Оплата">
+      <div class="group pay" id="pay">
         <h2>Оплата</h2>
+        ${cbRow}
         ${state.errors.payment ? `<div class="err">${esc(state.errors.payment)}</div>` : ""}
-        ${opt("pay", "payme", f.payment === "payme", "Payme", "Ссылка на оплату придёт в чат")}
-        ${opt("pay", "click", f.payment === "click", "Click", "Ссылка на оплату придёт в чат")}
-        ${opt("pay", "cash", f.payment === "cash", "Наличными", f.delivery === "pickup" ? "При получении в магазине" : "Курьеру при получении")}
+        ${payBlock}
       </div>
-      ${cbBlock}
       <div class="totals">
         <div><span>Товары</span><span>${money(sum)}</span></div>
         ${cbAmount ? `<div><span>Кэшбек</span><span>−${money(cbAmount)}</span></div>` : ""}
@@ -662,7 +698,7 @@
       <p class="note">После заказа менеджер свяжется с вами, чтобы подтвердить наличие и доставку.</p>`;
 
     const text = total <= 0 ? "Оплатить кэшбеком" : `Заказать за ${plainMoney(total)}`;
-    state.phoneSig = verified;
+    state.coSig = checkoutSig();
     setMain({ text, progress: state.pending, onClick: submitOrder });
   }
 
@@ -670,9 +706,12 @@
     const f = state.form, e = {};
     if (!normPhone(f.phone)) e.phone = "Нужен номер в формате +998 90 123 45 67";
     if (f.delivery === "delivery" && f.address.trim().length < 5) e.address = "Напишите район, улицу и дом";
-    const cb = cashbackInfo();
-    const coveredByCb = cb && cb.samePhone && f.useCb && cb.usable >= subtotal();
-    if (!coveredByCb && !PAY[f.payment]) e.payment = "Выберите способ оплаты";
+    const cb = cashbackState();
+    const useCb = usingCb(cb);
+    const coveredByCb = useCb && cb.usable >= subtotal();
+    if (!coveredByCb && !METHODS.includes(f.payment)) {
+      e.payment = useCb ? "Выберите, как оплатить остаток" : "Выберите способ оплаты";
+    }
     return e;
   }
 
@@ -688,13 +727,13 @@
     }
     const f = state.form;
     const items = okLines().map((l) => ({ v: l.v, q: l.q }));
-    const cb = cashbackInfo();
+    const useCb = usingCb(cashbackState());
     state.pending = true;
     render();
     try {
       const res = await api("/api/order", {
         items, name: f.name.trim(), phone: f.phone, delivery: f.delivery, address: f.address.trim(),
-        comment: f.comment.trim(), payment: f.payment || "cash", use_cashback: !!(cb && cb.samePhone && f.useCb),
+        comment: f.comment.trim(), payment: METHODS.includes(f.payment) ? f.payment : "", use_cashback: useCb,
       });
       state.cart = state.cart.filter((l) => !items.some((i) => i.v === l.v));
       saveCart();
@@ -718,8 +757,14 @@
       else if (err.error === "bad_address") state.errors.address = err.message;
       else if (err.error === "bad_payment") state.errors.payment = err.message;
       else toast(err.message);
-      if (err.error === "cashback_unavailable") { f.useCb = false; refreshMe().then(() => route().name === "checkout" && render()); }
+      if (err.error === "cashback_unavailable") f.useCb = false;
+      // баланс мог измениться (кэшбек потратили в магазине) — перечитываем, сумма к оплате пересчитается
+      if (err.error === "cashback_unavailable" || (err.error === "bad_payment" && useCb)) {
+        refreshMe().then(() => route().name === "checkout" && render());
+      }
       render();
+      const box = document.getElementById(err.error === "bad_payment" ? "pay" : "");
+      if (box) box.scrollIntoView({ block: "center", behavior: "smooth" });
     }
   }
 
@@ -755,6 +800,11 @@
   function viewDone(id) {
     const res = state.lastOrder && String(state.lastOrder.order_id) === id ? state.lastOrder : null;
     const payUrl = res && res.payment_url;
+    let payNote = "";
+    if (res && res.payment === "cashback") payNote = "Заказ полностью оплачен кэшбеком. ";
+    else if (res && res.cashback > 0) {
+      payNote = `Кэшбеком списано ${money(res.cashback)}, остаток ${money(res.total)} — ${REST_WAY[res.payment] || esc(PAY[res.payment] || "")}. `;
+    }
     $app.innerHTML = `
       <section class="done">
         <svg viewBox="0 0 120 120" aria-hidden="true">
@@ -763,9 +813,9 @@
           <text x="60" y="66" text-anchor="middle" class="no">№${esc(id)}</text>
         </svg>
         <h2>Заказ принят</h2>
-        <p>${res && res.payment === "cashback" ? "Заказ полностью оплачен кэшбеком. " : ""}Менеджер свяжется с вами, чтобы подтвердить заказ и доставку. Статус можно смотреть в профиле.</p>
+        <p>${payNote}Менеджер свяжется с вами, чтобы подтвердить заказ и доставку. Статус можно смотреть в профиле.</p>
         <div class="stack">
-          <button type="button" class="btn" data-tab="profile">Мои заказы</button>
+          <button type="button" class="btn" data-act="myorders">Мои заказы</button>
           <button type="button" class="btn ghost" data-tab="home">Вернуться в каталог</button>
         </div>
       </section>`;
@@ -773,11 +823,88 @@
   }
 
   // ------------------------------------------------------------ профиль
-  function viewProfile() {
+  // Сверху имя и номер, ниже кэшбек из BILLZ, ниже история: покупки из BILLZ и рядом — заказы в боте.
+  const HIST = { buys: "Покупки", orders: "Заказы в боте" };
+
+  function fmtDay(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    if (!m) return "";
+    try {
+      return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12)).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    } catch (_) { return `${m[3]}.${m[2]}.${m[1]}`; }
+  }
+
+  function ordersList(orders) {
+    if (!orders.length) return '<p class="sub">Заказов в боте пока нет — оформите первый в каталоге.</p>';
+    return `<div class="orders">${orders.map((o) => `
+      <details class="order">
+        <summary><span class="no">Заказ №${o.id}</span><span class="when">${fmtDate(o.created)}</span>
+          <span class="st${o.status === "done" ? " done" : ""}">${esc(o.status_label)}</span></summary>
+        <ul>
+          ${o.items.map((it) => `<li><span>${esc(it.n)}${it.l ? `, ${esc(it.l)}` : ""}${it.q > 1 ? ` × ${it.q}` : ""}</span><span>${money(it.p * it.q)}</span></li>`).join("")}
+          ${o.cashback ? `<li class="muted"><span>Кэшбек</span><span>−${money(o.cashback)}</span></li>` : ""}
+          <li class="sum"><span>${o.cashback ? "К оплате" : "Итого"}</span><span>${money(o.total)}</span></li>
+          <li class="muted"><span>Оплата</span><span>${esc(payLabel(o.payment, o.cashback))}</span></li>
+          ${o.address ? `<li class="muted"><span>Адрес</span><span>${esc(o.address)}</span></li>` : ""}
+        </ul>
+      </details>`).join("")}</div>`;
+  }
+
+  // Покупки из BILLZ: чеки магазина (и онлайн-заказы, проведённые в BILLZ).
+  function buysList(p) {
+    if (!p || p.state === "loading") {
+      return `<div class="loading-inline">${RINGS}</div><p class="sub center">Загружаем покупки из магазина…</p>`;
+    }
+    if (p.state === "need_phone") return '<p class="sub">Поделитесь номером из Telegram (кнопка выше) — и здесь появятся ваши покупки в магазине.</p>';
+    if (p.state === "error") return '<p class="sub">История покупок сейчас недоступна. Загляните чуть позже.</p>';
+    const since = fmtDay(p.since);
+    if (!p.list.length) return `<p class="sub">Покупок в магазине${since ? ` с ${esc(since)}` : ""} пока нет.</p>`;
+    const titles = { sale: "Покупка", return: "Возврат", exchange: "Обмен" };
+    return `<div class="orders">${p.list.map((r) => {
+      const minus = r.kind === "return" ? "−" : "";
+      return `<details class="order buy${r.kind === "return" ? " ret" : ""}">
+        <summary><span class="no">${titles[r.kind] || "Покупка"}${r.no ? ` №${esc(r.no)}` : ""}</span>
+          <span class="when">${fmtDate(r.date)}${r.shop ? ` · ${esc(r.shop)}` : ""}</span>
+          <span class="amt">${minus}${money(r.total)}</span></summary>
+        <ul>
+          ${r.items.map((it) => {
+            const hit = it.v && state.variant.get(it.v);
+            const name = hit ? `<a class="lnk" href="#p/${esc(hit.p.k)}" data-go="p/${esc(hit.p.k)}">${esc(it.n)}</a>` : esc(it.n);
+            const back = it.r ? ` <em class="back">${it.r >= it.q ? "возврат" : `возврат ${it.r} шт.`}</em>` : "";
+            return `<li><span>${name}${it.q !== 1 ? ` × ${it.q}` : ""}${back}</span><span>${minus}${money(it.s)}</span></li>`;
+          }).join("")}
+          <li class="sum"><span>Итого</span><span>${minus}${money(r.total)}</span></li>
+        </ul>
+      </details>`;
+    }).join("")}</div>${since ? `<p class="note">Покупки в магазине с ${esc(since)} — по данным BILLZ.</p>` : ""}`;
+  }
+
+  function historyBlock(me) {
+    const p = me.purchases || { state: "off" };
+    if (p.state === "off") return `<h2 class="section-h">Мои заказы</h2>${ordersList(me.orders)}`;
+    if (!HIST[state.hist]) state.hist = "buys";
+    const counts = { buys: p.state === "ok" ? p.list.length : 0, orders: me.orders.length };
+    return `<div class="seg" role="tablist" aria-label="История">${Object.keys(HIST).map((k) =>
+      `<button type="button" role="tab" data-act="hist" data-val="${k}" aria-selected="${state.hist === k}">${HIST[k]}${counts[k] ? `<i>${counts[k]}</i>` : ""}</button>`).join("")}</div>
+      <div role="tabpanel">${state.hist === "orders" ? ordersList(me.orders) : buysList(p)}</div>`;
+  }
+
+  let buysTimer = 0;
+  function viewProfile(arg) {
+    // #profile/orders (кнопка «Мои заказы» из чата) сразу открывает заказы в боте
+    if (state.histFrom !== state.routeKey && HIST[arg]) state.hist = arg;
+    state.histFrom = state.routeKey;
     const me = state.me;
     const d = state.data;
     const u = me && me.user;
     if (inTelegram && !me && !state.meLoading) refreshMe().then(() => route().name === "profile" && render());
+    // Первая загрузка покупок из BILLZ идёт в фоне — заглянем ещё раз через несколько секунд.
+    if (me && me.purchases && me.purchases.state === "loading" && !buysTimer) {
+      buysTimer = setTimeout(() => {
+        buysTimer = 0;
+        if (route().name === "profile") refreshMe().then(() => route().name === "profile" && render());
+      }, 12000);
+    }
     const hello = u ? u.first_name || u.name : "Профиль";
 
     let cash;
@@ -810,25 +937,11 @@
         </div></div></div>`;
     }
 
-    const orders = me ? me.orders : [];
-    const ordersHtml = !me ? "" : orders.length ? `<div class="orders">${orders.map((o) => `
-      <details class="order">
-        <summary><span class="no">Заказ №${o.id}</span><span class="when">${fmtDate(o.created)}</span>
-          <span class="st${o.status === "done" ? " done" : ""}">${esc(o.status_label)}</span></summary>
-        <ul>
-          ${o.items.map((it) => `<li><span>${esc(it.n)}${it.l ? `, ${esc(it.l)}` : ""}${it.q > 1 ? ` × ${it.q}` : ""}</span><span>${money(it.p * it.q)}</span></li>`).join("")}
-          ${o.cashback ? `<li class="muted"><span>Кэшбек</span><span>−${money(o.cashback)}</span></li>` : ""}
-          <li class="sum"><span>Итого</span><span>${money(o.total)}</span></li>
-          <li class="muted"><span>Оплата</span><span>${esc(PAY[o.payment] || o.payment)}</span></li>
-          ${o.address ? `<li class="muted"><span>Адрес</span><span>${esc(o.address)}</span></li>` : ""}
-        </ul>
-      </details>`).join("")}</div>` : '<p class="sub">Заказов пока нет.</p>';
-
     const s = d.support || {};
     $app.innerHTML = `
       <header class="hello"><h1>${esc(hello)}</h1>${u && u.phone ? `<p>${esc(u.phone)}</p>` : ""}</header>
       ${cash}
-      ${me ? `<h2 class="section-h">Мои заказы</h2>${ordersHtml}` : ""}
+      ${me ? historyBlock(me) : ""}
       <h2 class="section-h">Поддержка</h2>
       <div class="rows">
         ${s.url ? `<button type="button" data-act="support">Написать в Telegram<small>${esc(s.username)}</small></button>` : ""}
@@ -862,6 +975,22 @@
   }
 
   const actions = {
+    sort(t) {
+      haptic.tap();
+      state.sort = state.sort === t.dataset.val ? "" : t.dataset.val;
+      saveJSON(SORT_KEY, state.sort);
+      state.shownBy = {}; // другой порядок — снова показываем с начала
+      if (lastGrid) renderGrid(...lastGrid);
+      const bar = document.querySelector(".sorts");
+      if (bar && bar.getBoundingClientRect().top < 0) bar.scrollIntoView({ block: "start" });
+    },
+    hist(t) {
+      haptic.tap();
+      state.hist = t.dataset.val;
+      saveJSON(HIST_KEY, state.hist);
+      render();
+    },
+    myorders() { state.hist = "orders"; saveJSON(HIST_KEY, state.hist); goTab("profile"); },
     sub(t) {
       haptic.tap();
       state.catSub[t.dataset.c] = t.dataset.k || null;
@@ -882,7 +1011,30 @@
     remove(t) { haptic.tap(); state.cart = state.cart.filter((l) => l.v !== t.dataset.v); saveCart(); render(); },
     pay(t) { haptic.tap(); state.form.payment = t.dataset.val; delete state.errors.payment; saveForm(); render(); },
     delivery(t) { haptic.tap(); state.form.delivery = t.dataset.val; saveForm(); render(); },
-    cb() { haptic.tap(); state.form.useCb = !state.form.useCb; delete state.errors.payment; render(); },
+    cb() {
+      const cb = cashbackState();
+      if (cb.kind === "ok") {
+        haptic.tap();
+        state.form.useCb = !state.form.useCb;
+        delete state.errors.payment;
+        render();
+        return;
+      }
+      haptic.warn();
+      if (cb.kind === "need_phone") { shareContact(); return; }
+      if (cb.kind === "other_phone") {
+        // кэшбек списывается с карты подтверждённого номера — подставляем его и сразу списываем
+        state.form.phone = state.me.user.phone;
+        state.form.useCb = true;
+        delete state.errors.phone; delete state.errors.payment;
+        saveForm();
+        render();
+        toast("Подставили номер, к которому привязан кэшбек");
+        return;
+      }
+      if (cb.kind === "unavailable") refreshMe().then(() => route().name === "checkout" && render());
+      toast(cbHint(cb));
+    },
     share() { shareContact(); },
     register(t) { register(t); },
     support() {
@@ -924,17 +1076,8 @@
     }
   });
   document.addEventListener("change", (e) => {
-    if (e.target.id === "sort") {
-      haptic.tap();
-      state.sort = e.target.value;
-      state.shownBy = {}; // другой порядок — снова показываем с начала
-      if (lastGrid) renderGrid(...lastGrid);
-      return;
-    }
     if (!(e.target.dataset && e.target.dataset.f === "phone" && route().name === "checkout")) return;
-    const me = state.me;
-    const verified = !!(me && me.user.phone_verified && samePhone(state.form.phone, me.user.phone));
-    if (verified !== state.phoneSig) render();
+    if (checkoutSig() !== state.coSig) render(); // номер подтверждён / кэшбек стал доступен или нет
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.id === "q") e.target.blur();

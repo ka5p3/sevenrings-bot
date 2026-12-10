@@ -18,6 +18,9 @@ import aiohttp
 
 log = logging.getLogger(__name__)
 
+# Отчёты BILLZ ждут заголовок platform-id; для интеграций это одно постоянное значение из документации.
+PLATFORM_ID = "7d4a4c38-dd84-4902-b744-0488b80a4c01"
+
 
 class BillzError(Exception):
     def __init__(self, status: int, message: str, payload: Any = None) -> None:
@@ -137,15 +140,17 @@ class BillzClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         write = method.upper() != "GET"
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
+        extra_headers = dict(headers or {})
         attempts_429 = 0
         reauthed = False
         while True:
             token = await self._login()
             await self._throttle()
-            headers = {"Authorization": f"Bearer {token}"}
+            headers = {**extra_headers, "Authorization": f"Bearer {token}"}
             if write:
                 headers["Billz-Response-Channel"] = "HTTP"
             session = await self._get_session()
@@ -262,6 +267,41 @@ class BillzClient:
             return max(int(float((data or {}).get("balance") or 0)), 0)
         except (TypeError, ValueError):
             return 0
+
+    # ------------------------------------------------------- покупки клиентов
+    async def customer_purchases(self, start_date: str, end_date: str, *, page: int = 1,
+                                 limit: int = 200) -> tuple[list[dict], int]:
+        """Одна страница отчёта «Покупки клиентов»: строка = товар в чеке клиента.
+
+        Фильтра по клиенту в отчёте нет — он отдаёт покупки всех клиентов за период (даты YYYY-MM-DD).
+        """
+        body = await self.request(
+            "GET",
+            "/v1/customer-purchases-table",
+            params={"start_date": start_date, "end_date": end_date, "page": page, "limit": limit,
+                    "with_customers": "true"},
+            headers={"platform-id": PLATFORM_ID},
+        )
+        body = body if isinstance(body, dict) else {}
+        rows = body.get("purchases") or []
+        try:
+            total = int(body.get("count") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        return [r for r in rows if isinstance(r, dict)], total
+
+    async def iter_customer_purchases(self, start_date: str, end_date: str,
+                                      page_size: int = 200) -> AsyncIterator[dict]:
+        page, seen = 1, 0
+        while True:
+            rows, total = await self.customer_purchases(start_date, end_date, page=page, limit=page_size)
+            for row in rows:
+                yield row
+            seen += len(rows)
+            # count — всего строк; без него короткая страница значит «дальше пусто»
+            if not rows or (total and seen >= total) or (not total and len(rows) < page_size) or page >= 2000:
+                return
+            page += 1
 
     # -------------------------------------------------------------- reference
     async def get_shops(self) -> list[dict]:

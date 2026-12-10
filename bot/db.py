@@ -52,7 +52,37 @@ CREATE TABLE IF NOT EXISTS product_seen (
     product_id TEXT    PRIMARY KEY,
     first_seen INTEGER NOT NULL
 );
+-- Служебные значения (состояние фоновой загрузки покупок и т.п.)
+CREATE TABLE IF NOT EXISTS kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+-- Копия отчёта BILLZ «Покупки клиентов»: строка = товар в чеке. В API нет покупок одного клиента,
+-- поэтому бот держит покупки всех клиентов за период и показывает каждому его чеки.
+CREATE TABLE IF NOT EXISTS billz_purchases (
+    row_key      TEXT    PRIMARY KEY,
+    order_id     TEXT    NOT NULL,
+    order_number TEXT,
+    order_type   TEXT,
+    customer_id  TEXT,
+    phones       TEXT,              -- последние 9 цифр номеров через запятую: ",977759700,"
+    sold_at      INTEGER NOT NULL,
+    day          TEXT    NOT NULL,  -- YYYY-MM-DD по Ташкенту
+    shop_name    TEXT,
+    product_id   TEXT,
+    product_name TEXT,
+    sku          TEXT,
+    qty          REAL    NOT NULL DEFAULT 0,
+    returned     REAL    NOT NULL DEFAULT 0,
+    gross        REAL    NOT NULL DEFAULT 0,
+    net          REAL    NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_purchases_customer ON billz_purchases (customer_id, sold_at DESC);
+CREATE INDEX IF NOT EXISTS idx_purchases_day ON billz_purchases (day);
 """
+
+PURCHASE_COLUMNS = ("row_key", "order_id", "order_number", "order_type", "customer_id", "phones", "sold_at", "day",
+                    "shop_name", "product_id", "product_name", "sku", "qty", "returned", "gross", "net")
 
 FIRST_ORDER_NUMBER = 1001
 
@@ -164,6 +194,60 @@ class Database:
             rows = self._conn.execute("SELECT product_id, first_seen FROM product_seen").fetchall()
         wanted = set(product_ids)
         return {r["product_id"]: r["first_seen"] for r in rows if r["product_id"] in wanted}
+
+    # --------------------------------------------------------------------- kv
+    def kv_get(self, key: str) -> Any:
+        row = self._one("SELECT value FROM kv WHERE key = ?", (key,))
+        if not row:
+            return None
+        try:
+            return json.loads(row["value"])
+        except ValueError:
+            return None
+
+    def kv_set(self, key: str, value: Any) -> None:
+        self._exec(
+            "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
+
+    # -------------------------------------------------------- покупки в BILLZ
+    def replace_purchases(self, from_day: str, rows: list[dict], drop_before: str | None = None) -> None:
+        """Заменяет покупки начиная с from_day свежими из BILLZ (одной транзакцией).
+
+        drop_before — заодно убрать всё старше этой даты (при полной перезагрузке периода).
+        """
+        cols = ", ".join(PURCHASE_COLUMNS)
+        marks = ", ".join("?" for _ in PURCHASE_COLUMNS)
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM billz_purchases WHERE day >= ?", (from_day,))
+            if drop_before:
+                self._conn.execute("DELETE FROM billz_purchases WHERE day < ?", (drop_before,))
+            self._conn.executemany(
+                f"INSERT OR REPLACE INTO billz_purchases ({cols}) VALUES ({marks})",
+                [tuple(r.get(c) for c in PURCHASE_COLUMNS) for r in rows],
+            )
+
+    def purchases_for(self, customer_ids: list[str], phone_tail: str = "", limit: int = 600) -> list[dict]:
+        """Строки покупок клиента: по id карт BILLZ или по номеру телефона (последние 9 цифр)."""
+        ids = [i for i in dict.fromkeys(customer_ids) if i]
+        where, args = [], []
+        if ids:
+            where.append(f"customer_id IN ({', '.join('?' for _ in ids)})")
+            args.extend(ids)
+        if len(phone_tail) == 9 and phone_tail.isdigit():
+            where.append("phones LIKE ?")
+            args.append(f"%,{phone_tail},%")
+        if not where:
+            return []
+        return self._all(
+            f"SELECT * FROM billz_purchases WHERE {' OR '.join(where)} ORDER BY sold_at DESC, order_id, rowid LIMIT ?",
+            (*args, limit),
+        )
+
+    def count_purchase_rows(self) -> int:
+        row = self._one("SELECT COUNT(*) AS n FROM billz_purchases")
+        return int(row["n"]) if row else 0
 
     # ----------------------------------------------------------------- orders
     def create_order(

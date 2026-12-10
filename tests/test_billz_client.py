@@ -55,6 +55,12 @@ def server(monkeypatch):
         if path == "/v2/order" and method == "POST":
             assert headers.get("Billz-Response-Channel") == "HTTP"
             return 200, {"status_code": 200, "data": {"id": "ord-1", "order_number": 77}}
+        if path == "/v1/customer-purchases-table":
+            assert headers.get("platform-id") == "7d4a4c38-dd84-4902-b744-0488b80a4c01"  # отчётам он нужен
+            state.setdefault("purchase_queries", []).append(params)
+            page, limit = params["page"], params["limit"]
+            rows = [{"order_id": f"o{i}", "created_at": "2026-12-01 10:00:00"} for i in range(230)]
+            return 200, {"count": 230, "purchases": rows[(page - 1) * limit: page * limit]}
         if path.startswith("/v2/order-payment/") and json.get("with_cashback") == 999:
             return 200, {"status_code": 400, "error": {"code": 20084, "message": "recalculate first"}}
         return 200, {"status_code": 200, "data": {}}
@@ -128,5 +134,20 @@ def test_create_sale_flow(server):
             await c.create_sale(shop_id="s", cashbox_id="cb", items=[], customer_id=None, payments=[],
                                 with_cashback=999, comment="")
         assert "20084" in str(e.value)
+
+    asyncio.run(run())
+
+
+def test_customer_purchases_report_pages(server):
+    from bot.billz import BillzClient
+
+    async def run():
+        c = BillzClient("secret")
+        rows = [r async for r in c.iter_customer_purchases("2025-12-11", "2026-12-10")]
+        assert len(rows) == 230 and rows[-1]["order_id"] == "o229"
+        q = server["purchase_queries"]
+        assert [p["page"] for p in q] == [1, 2]  # 200 + 30, дальше count говорит «всё»
+        assert q[0]["start_date"] == "2025-12-11" and q[0]["end_date"] == "2026-12-10"
+        assert q[0]["with_customers"] == "true"
 
     asyncio.run(run())

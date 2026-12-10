@@ -78,6 +78,11 @@ class Settings:
     # --- Прочее ---
     db_path: Path
 
+    # --- История покупок из BILLZ (отчёт «Покупки клиентов», копия в базе бота) ---
+    purchases_enabled: bool = True
+    purchases_days: int = 365          # за сколько дней показывать покупки
+    purchases_sync_minutes: int = 10   # как часто подтягивать свежие покупки
+
     @property
     def support_url(self) -> str:
         return f"https://t.me/{self.support_username.lstrip('@')}"
@@ -132,4 +137,7 @@ def load_settings() -> Settings:
         web_host=_str("WEB_HOST", "127.0.0.1"),
         web_port=_int("WEB_PORT", 8080) or 8080,
         db_path=Path(_str("DB_PATH", "data/shop.db")),
+        purchases_enabled=_bool("PURCHASES_ENABLED", True),
+        purchases_days=max(7, _int("PURCHASES_DAYS", 365) or 365),
+        purchases_sync_minutes=max(2, _int("PURCHASES_SYNC_MINUTES", 10) or 10),
     )

@@ -124,7 +124,7 @@ async def msg_cart(message: Message, state: FSMContext, catalog: Catalog, db: Da
 async def msg_orders(message: Message, state: FSMContext, db: Database, settings: Settings, billz: BillzClient,
                      cashback_cache: CashbackCache) -> None:
     if settings.webapp_url:
-        return await _to_webapp(message, state, db, T.IN_WEBAPP_ORDERS, "📦 Мои заказы", "#profile")
+        return await _to_webapp(message, state, db, T.IN_WEBAPP_ORDERS, "📦 Мои заказы", "#profile/orders")
     await _leave_checkout(state)
     await screens.open_orders(message, db=db, settings=settings, billz=billz, cashback_cache=cashback_cache)
 

@@ -38,6 +38,15 @@ PAYMENT = {
     "cashback": "💎 Кэшбеком",
 }
 
+
+def payment_label(payment: str, cashback: int | float = 0) -> str:
+    """«💎 Кэшбеком + 💳 Payme», если часть суммы списана кэшбеком, а остаток оплачивается иначе."""
+    base = PAYMENT.get(payment, payment)
+    if cashback and payment != "cashback":
+        return f"{PAYMENT['cashback']} + {base}"
+    return base
+
+
 DELIVERY = {
     "delivery": "🚚 Доставка",
     "pickup": "🏬 Самовывоз",
@@ -306,7 +315,7 @@ def confirm(draft: dict, currency: str, pickup_address: str) -> str:
     lines = ["<b>Проверьте заказ</b>", "", order_items(draft["items"], currency), ""]
     lines.append(f"📞 {h(draft['phone'])}")
     lines.append(address_line(draft["delivery"], draft.get("address", ""), pickup_address))
-    lines.append(f"Оплата: {PAYMENT[draft['payment']]}")
+    lines.append(f"Оплата: {payment_label(draft['payment'], draft['cashback'])}")
     if draft["cashback"]:
         lines.append(f"💎 Кэшбек: −{money(draft['cashback'], currency)}")
     lines += ["", f"Итого к оплате: <b>{money(draft['total'], currency)}</b>"]
@@ -353,7 +362,7 @@ def order_details(order: dict, currency: str, pickup_address: str) -> str:
         order_items(order["items"], currency),
         "",
         address_line(order["delivery"], order.get("address") or "", pickup_address),
-        f"Оплата: {PAYMENT.get(order['payment'], order['payment'])}",
+        f"Оплата: {payment_label(order['payment'], order['cashback'])}",
     ]
     if order["cashback"]:
         lines.append(f"💎 Кэшбек: −{money(order['cashback'], currency)}")
@@ -386,7 +395,7 @@ def admin_order(order: dict, user: dict | None, currency: str, pickup_address: s
         f"👤 <a href=\"tg://user?id={order['tg_id']}\">{who}</a>",
         f"📞 {h(order['phone'])}",
         address_line(order["delivery"], order.get("address") or "", pickup_address, admin=True),
-        f"Оплата: {PAYMENT.get(order['payment'], order['payment'])}",
+        f"Оплата: {payment_label(order['payment'], order['cashback'])}",
         *([f"💬 {h(order['comment'])}"] if order.get("comment") else []),
         "",
         order_items(order["items"], currency, with_sku=True),

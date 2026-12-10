@@ -76,7 +76,8 @@ def create_web_app(*, settings: Settings, db: Database, billz: BillzClient, cata
 
     async def get_me(request: web.Request) -> web.Response:
         uid, user = user_of(request)
-        return _json(await me_payload(uid, user, db=db, billz=billz, cashback_cache=cashback_cache))
+        return _json(await me_payload(uid, user, db=db, billz=billz, cashback_cache=cashback_cache,
+                                      settings=settings))
 
     async def post_order(request: web.Request) -> web.Response:
         uid, user = user_of(request)
@@ -89,7 +90,7 @@ def create_web_app(*, settings: Settings, db: Database, billz: BillzClient, cata
         uid, user = user_of(request)
         data = await request.json()
         return _json(await register_loyalty(uid, user, data if isinstance(data, dict) else {}, db=db, billz=billz,
-                                            cashback_cache=cashback_cache))
+                                            cashback_cache=cashback_cache, settings=settings))
 
     async def health(_: web.Request) -> web.Response:
         return _json({"ok": True, "catalog": len(catalog.groups)})

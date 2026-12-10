@@ -88,13 +88,20 @@ async def main() -> None:
     ])
 
     refresher = asyncio.create_task(_keep_catalog_fresh(catalog))
+    background = [refresher]
+    if settings.purchases_enabled:
+        from .purchases import PurchaseSync
+
+        sync = PurchaseSync(billz, db, days=settings.purchases_days, every=settings.purchases_sync_minutes * 60)
+        background.append(asyncio.create_task(sync.run_forever()))
     try:
         await bot.delete_webhook(drop_pending_updates=False)
         me = await bot.get_me()
         log.info("Бот @%s запущен", me.username)
         await dp.start_polling(bot)
     finally:
-        refresher.cancel()
+        for task in background:
+            task.cancel()
         if web_runner:
             await web_runner.cleanup()
         await billz.close()

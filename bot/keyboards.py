@@ -238,7 +238,7 @@ def order_placed(pay_url: str | None, pay_name: str) -> InlineKeyboardMarkup:
     if pay_url:
         rows.append([B(text=f"💳 Оплатить через {pay_name}", url=pay_url)])
     if WEBAPP_URL:
-        rows.append([B(text="📦 Мои заказы", web_app=WebAppInfo(url=WEBAPP_URL + "#profile"))])
+        rows.append([B(text="📦 Мои заказы", web_app=WebAppInfo(url=WEBAPP_URL + "#profile/orders"))])
     else:
         rows.append([B(text="📦 Мои заказы", callback_data=Orders(a="list").pack()),
                      B(text="🛍 Каталог", callback_data=Menu(a="catalog").pack())])

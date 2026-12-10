@@ -75,11 +75,29 @@ CATEGORIES = [
 ]
 
 
+def purchase(order_id, created_at, product_id, name, qty, net, *, customer="client-1", phones=("+998977759700",),
+             number="", order_type="SALE", returned=0, gross=None, shop="7rings"):
+    """Строка отчёта GET /v1/customer-purchases-table."""
+    return {
+        "created_at": created_at, "shop_id": SHOP, "shop_name": shop, "order_type": order_type,
+        "order_number": number or order_id.upper(), "order_id": order_id, "seller_name": "Продавец",
+        "seller_ids": ["s1"], "customer_number": "17", "customer_name": "Азиз", "customer_id": customer,
+        "phone_numbers": list(phones) if phones is not None else None, "tags": None, "groups": None,
+        "product_id": product_id, "product_name": name, "product_base_name": name, "product_brand_name": "",
+        "product_barcode": "", "product_sku": "SKU-" + product_id, "product_categories": [], "categories_path": [],
+        "gross_sales": net if gross is None else gross, "net_sales": net, "net_sold_supply_sum": 0, "net_profit": 0,
+        "discount_percent": 0, "sold_measurement_value": qty, "returned_measurement_value": returned,
+        "free_price": False, "used_wholesale_price": False,
+    }
+
+
 class FakeBillz:
-    def __init__(self, products=None, categories=None, clients=None):
+    def __init__(self, products=None, categories=None, clients=None, purchases=None):
         self.products = PRODUCTS if products is None else products
         self.categories = CATEGORIES if categories is None else categories
         self.clients = clients or {}
+        self.purchases = purchases or []
+        self.purchase_windows: list[tuple[str, str]] = []
         self.pending = {}  # созданы, но ещё не находятся поиском (как в настоящем BILLZ)
         self.created = None
         self.calls: list[str] = []
@@ -118,6 +136,12 @@ class FakeBillz:
             if c["id"] == client_id:
                 return c["balance"]
         raise RuntimeError("unknown client")
+
+    async def iter_customer_purchases(self, start_date, end_date, page_size=200):
+        self.purchase_windows.append((start_date, end_date))
+        for row in self.purchases:
+            if start_date <= row["created_at"][:10] <= end_date:
+                yield row
 
     async def create_sale(self, **kwargs):
         self.sales.append(kwargs)

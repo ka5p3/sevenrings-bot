@@ -455,14 +455,15 @@
   }
 
   // ------------------------------------------------------------ сортировка
-  // Кнопки над сеткой (и в каталоге, и в категориях). Повторное нажатие возвращает обычный порядок.
-  // «Новинки» — по дате, когда товар появился в магазине (её запоминает бот); товары без фото — после
+  // Две кнопки над сеткой (и в каталоге, и в категориях):
+  //   «Новинки» — нажатие включает, повторное возвращает обычный порядок;
+  //   «Цена» — первое нажатие: сначала дорогие, второе: сначала дешёвые, третье: обычный порядок.
+  // Новизна — дата, когда товар появился в магазине (её запоминает бот); товары без фото — после
   // товаров с фото, при равной дате — порядок BILLZ. Цена — та, что на карточке: самая низкая в наличии.
-  const SORTS = [
-    ["new", "Новинки", "Сначала новинки"],
-    ["asc", "Дешевле", "Сначала дешевле"],
-    ["desc", "Дороже", "Сначала дороже"],
-  ];
+  const SORT_NOTE = { new: "сначала новинки", desc: "сначала дорогие", asc: "сначала дешёвые" };
+  const PRICE_NEXT = { desc: "asc", asc: "" }; // «Цена»: дорогие → дешёвые → обычный порядок
+  const ARROW_DOWN = '<svg class="dir" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m0 0-5-5m5 5 5-5"/></svg>';
+  const ARROW_UP = '<svg class="dir" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>';
   const withPhoto = (p) => (p.i.length ? 1 : 0);
   const SORT_BY = {
     new: (a, b) => withPhoto(b) - withPhoto(a) || b.t - a.t || a.ord - b.ord,
@@ -474,8 +475,13 @@
   const SORT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m0 0-3-3m3 3 3-3M16 19V5m0 0-3 3m3-3 3 3"/></svg>';
 
   function sortChips() {
-    return `<div class="sorts" role="group" aria-label="Сортировка">${SORT_ICON}${SORTS.map(([k, t, full]) =>
-      `<button type="button" class="chip" data-act="sort" data-val="${k}" aria-pressed="${state.sort === k}" aria-label="${full}">${esc(t)}</button>`).join("")}</div>`;
+    const s = state.sort;
+    const price = s === "desc" || s === "asc";
+    const priceLabel = s === "desc" ? "Цена: сначала дорогие" : s === "asc" ? "Цена: сначала дешёвые" : "Цена: сначала дорогие";
+    return `<div class="sorts" role="group" aria-label="Сортировка">${SORT_ICON}
+      <button type="button" class="chip" data-act="sort" data-val="new" aria-pressed="${s === "new"}" aria-label="Сначала новинки">Новинки</button>
+      <button type="button" class="chip" data-act="sort" data-val="price" aria-pressed="${price}" aria-label="${priceLabel}">Цена${
+        s === "desc" ? ARROW_DOWN : s === "asc" ? ARROW_UP : ""}</button></div>`;
   }
 
   let moreObserver = null;
@@ -490,7 +496,8 @@
     const shown = Math.min(n, state.shownBy[key] || PAGE);
     if (moreObserver) { moreObserver.disconnect(); moreObserver = null; }
     if (!n) { wrap.innerHTML = `<p class="empty-grid">${esc(emptyText || "Здесь пока пусто.")}</p>`; return; }
-    wrap.innerHTML = `${sortChips()}<div class="count-line"><span>${head || `${n} ${plural(n, "товар", "товара", "товаров")}`}</span></div>
+    const note = SORT_NOTE[state.sort] ? ` · ${SORT_NOTE[state.sort]}` : "";
+    wrap.innerHTML = `${sortChips()}<div class="count-line"><span>${head || `${n} ${plural(n, "товар", "товара", "товаров")}`}${note}</span></div>
       <div class="grid">${list.slice(0, shown).map(card).join("")}</div>
       ${n > shown ? '<div id="more" class="more" aria-hidden="true"></div>' : ""}`;
     state.shownBy[key] = shown;
@@ -977,7 +984,8 @@
   const actions = {
     sort(t) {
       haptic.tap();
-      state.sort = state.sort === t.dataset.val ? "" : t.dataset.val;
+      if (t.dataset.val === "price") state.sort = state.sort in PRICE_NEXT ? PRICE_NEXT[state.sort] : "desc";
+      else state.sort = state.sort === "new" ? "" : "new";
       saveJSON(SORT_KEY, state.sort);
       state.shownBy = {}; // другой порядок — снова показываем с начала
       if (lastGrid) renderGrid(...lastGrid);

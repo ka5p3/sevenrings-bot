@@ -79,7 +79,32 @@ CREATE TABLE IF NOT EXISTS billz_purchases (
 );
 CREATE INDEX IF NOT EXISTS idx_purchases_customer ON billz_purchases (customer_id, sold_at DESC);
 CREATE INDEX IF NOT EXISTS idx_purchases_day ON billz_purchases (day);
+-- Рассылки новостей и акций: пост лежит в группе менеджеров, покупателям уходит его копия
+CREATE TABLE IF NOT EXISTS broadcasts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id        INTEGER NOT NULL,             -- где лежит пост
+    message_id     INTEGER NOT NULL DEFAULT 0,   -- сам пост (0 — ещё ждём его)
+    prompt_msg_id  INTEGER,                      -- подсказка «пришлите пост ответом»
+    control_msg_id INTEGER,                      -- сообщение с кнопками и ходом рассылки
+    button_text    TEXT,
+    button_path    TEXT,
+    created_by     INTEGER,
+    created_name   TEXT,
+    created_at     INTEGER NOT NULL,
+    status         TEXT    NOT NULL,             -- await_post | draft | sending | stopping | done | stopped | cancelled | failed
+    cursor         INTEGER NOT NULL DEFAULT 0,   -- последний tg_id, до кого дошла очередь
+    total          INTEGER NOT NULL DEFAULT 0,
+    sent           INTEGER NOT NULL DEFAULT 0,
+    blocked        INTEGER NOT NULL DEFAULT 0,
+    failed         INTEGER NOT NULL DEFAULT 0,
+    error          TEXT,
+    started_at     INTEGER,
+    finished_at    INTEGER
+);
 """
+
+BROADCAST_FIELDS = {"message_id", "prompt_msg_id", "control_msg_id", "button_text", "button_path", "status",
+                    "cursor", "total", "sent", "blocked", "failed", "error", "started_at", "finished_at"}
 
 PURCHASE_COLUMNS = ("row_key", "order_id", "order_number", "order_type", "customer_id", "phones", "sold_at", "day",
                     "shop_name", "product_id", "product_name", "sku", "qty", "returned", "gross", "net")
@@ -103,6 +128,8 @@ class Database:
                 self._conn.execute("ALTER TABLE users ADD COLUMN phone_verified INTEGER NOT NULL DEFAULT 0")
             if "kb_removed" not in cols:  # миграция: клавиатура чат-версии уже снята (мини-приложение)
                 self._conn.execute("ALTER TABLE users ADD COLUMN kb_removed INTEGER NOT NULL DEFAULT 0")
+            if "blocked" not in cols:  # миграция: покупатель заблокировал бота — рассылки его пропускают
+                self._conn.execute("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
             # Номера заказов начинаются с 1001 — выглядит солиднее, чем «№1»
             self._conn.execute(
                 "INSERT INTO sqlite_sequence(name, seq) SELECT 'orders', ? "
@@ -131,7 +158,9 @@ class Database:
         now = int(time.time())
         self._exec(
             "INSERT INTO users (tg_id, name, username, created_at, updated_at) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(tg_id) DO UPDATE SET username = excluded.username, updated_at = excluded.updated_at",
+            # покупатель снова пишет боту — значит, разблокировал: рассылки опять до него доходят
+            "ON CONFLICT(tg_id) DO UPDATE SET username = excluded.username, updated_at = excluded.updated_at, "
+            "blocked = 0",
             (tg_id, name, username, now, now),
         )
 
@@ -210,6 +239,47 @@ class Database:
             "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, json.dumps(value, ensure_ascii=False)),
         )
+
+    # --------------------------------------------------------------- рассылки
+    def create_broadcast(self, *, chat_id: int, message_id: int = 0, prompt_msg_id: int | None = None,
+                         button_text: str | None = None, button_path: str | None = None,
+                         created_by: int | None = None, created_name: str = "", status: str = "draft") -> int:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO broadcasts (chat_id, message_id, prompt_msg_id, button_text, button_path, created_by, "
+                "created_name, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (chat_id, message_id, prompt_msg_id, button_text, button_path, created_by, created_name,
+                 int(time.time()), status),
+            )
+            return int(cur.lastrowid)
+
+    def get_broadcast(self, bc_id: int) -> dict | None:
+        return self._one("SELECT * FROM broadcasts WHERE id = ?", (bc_id,))
+
+    def broadcast_by_prompt(self, chat_id: int, prompt_msg_id: int) -> dict | None:
+        return self._one("SELECT * FROM broadcasts WHERE chat_id = ? AND prompt_msg_id = ? ORDER BY id DESC LIMIT 1",
+                         (chat_id, prompt_msg_id))
+
+    def update_broadcast(self, bc_id: int, **fields: Any) -> None:
+        fields = {k: v for k, v in fields.items() if k in BROADCAST_FIELDS}
+        if fields:
+            sets = ", ".join(f"{k} = ?" for k in fields)
+            self._exec(f"UPDATE broadcasts SET {sets} WHERE id = ?", (*fields.values(), bc_id))
+
+    def broadcasts_in_progress(self) -> list[dict]:
+        return self._all("SELECT * FROM broadcasts WHERE status IN ('sending', 'stopping') ORDER BY id")
+
+    def count_recipients(self) -> int:
+        row = self._one("SELECT COUNT(*) AS n FROM users WHERE blocked = 0 AND tg_id > 0")
+        return int(row["n"]) if row else 0
+
+    def recipients_after(self, tg_id: int, limit: int = 500) -> list[int]:
+        rows = self._all("SELECT tg_id FROM users WHERE blocked = 0 AND tg_id > ? ORDER BY tg_id LIMIT ?",
+                         (max(tg_id, 0), limit))
+        return [int(r["tg_id"]) for r in rows]
+
+    def mark_blocked(self, tg_id: int) -> None:
+        self._exec("UPDATE users SET blocked = 1 WHERE tg_id = ?", (tg_id,))
 
     # -------------------------------------------------------- покупки в BILLZ
     def replace_purchases(self, from_day: str, rows: list[dict], drop_before: str | None = None) -> None:

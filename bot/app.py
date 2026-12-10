@@ -11,7 +11,7 @@ from .billz import BillzClient
 from .catalog import Catalog
 from .config import Settings
 from .db import Database
-from .handlers import admin, cart, catalog as catalog_handlers, checkout, loyalty, menu, orders
+from .handlers import admin, broadcast, cart, catalog as catalog_handlers, checkout, loyalty, menu, orders
 from .services import CashbackCache
 
 log = logging.getLogger("bot")
@@ -42,6 +42,7 @@ def create_dispatcher(*, settings: Settings, db: Database, billz: BillzClient, c
     dp.include_routers(
         menu.router,
         admin.router,
+        broadcast.router,
         loyalty.router,
         catalog_handlers.router,
         cart.router,

@@ -7,8 +7,9 @@ import logging
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand, MenuButtonWebApp, WebAppInfo
+from aiogram.types import BotCommand, BotCommandScopeChat, MenuButtonWebApp, WebAppInfo
 
+from . import broadcast
 from .app import create_dispatcher
 from .billz import BillzClient
 from .catalog import Catalog
@@ -86,6 +87,16 @@ async def main() -> None:
         BotCommand(command="orders", description="Мои заказы"),
         BotCommand(command="support", description="Поддержка"),
     ])
+    group = admin.admin_chat(settings)
+    if group:  # в группе менеджеров — свои команды, чтобы /post был в подсказках Telegram
+        try:
+            await bot.set_my_commands([
+                BotCommand(command="post", description="Рассылка покупателям: ответьте так на пост"),
+                BotCommand(command="reload", description="Обновить каталог из BILLZ"),
+                BotCommand(command="id", description="ID чата"),
+            ], scope=BotCommandScopeChat(chat_id=group))
+        except Exception:  # noqa: BLE001 — не мешаем запуску
+            log.warning("Не удалось показать команды в группе менеджеров", exc_info=True)
 
     refresher = asyncio.create_task(_keep_catalog_fresh(catalog))
     background = [refresher]
@@ -98,10 +109,13 @@ async def main() -> None:
         await bot.delete_webhook(drop_pending_updates=False)
         me = await bot.get_me()
         log.info("Бот @%s запущен", me.username)
+        if broadcast.resume(bot, db):  # рассылка шла, когда бота перезапустили — продолжаем
+            log.info("Продолжаю прерванные рассылки")
         await dp.start_polling(bot)
     finally:
         for task in background:
             task.cancel()
+        await broadcast.stop_all()  # запоминает, до кого дошла рассылка
         if web_runner:
             await web_runner.cleanup()
         await billz.close()

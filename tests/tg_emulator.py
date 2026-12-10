@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardMarkup
 
@@ -16,6 +16,7 @@ class TgUser:
     first_name: str
     last_name: str | None = None
     username: str | None = None
+    is_bot: bool = False
 
     @property
     def full_name(self) -> str:
@@ -51,7 +52,7 @@ class Location:
     longitude: float
 
 
-BOT_USER = TgUser(1, "Bot", username="shop_bot")
+BOT_USER = TgUser(1, "Bot", username="shop_bot", is_bot=True)
 
 
 def _markup_sig(markup) -> str:
@@ -75,7 +76,7 @@ def strip_html(text: str) -> str:
 
 class FakeMessage(Message):
     def __init__(self, bot: "FakeBot", chat_id: int, from_user: TgUser, message_id: int, text=None, caption=None,
-                 photo=None, markup=None, contact=None, location=None):
+                 photo=None, markup=None, contact=None, location=None, reply_to=None):
         self.bot = bot
         self.chat = Chat(chat_id)
         self.from_user = from_user
@@ -86,6 +87,7 @@ class FakeMessage(Message):
         self.reply_markup = markup
         self.contact = contact
         self.location = location
+        self.reply_to_message = reply_to
         self.deleted = False
 
     # --- отправка
@@ -95,8 +97,10 @@ class FakeMessage(Message):
     async def answer_photo(self, photo, caption=None, reply_markup=None, **kw):
         return await self.bot.send_photo(self.chat.id, photo, caption=caption, reply_markup=reply_markup)
 
-    async def reply(self, text, **kw):
-        return await self.bot.send_message(self.chat.id, text)
+    async def reply(self, text, reply_markup=None, **kw):
+        m = await self.bot.send_message(self.chat.id, text, reply_markup=reply_markup)
+        m.reply_to_message = self
+        return m
 
     async def answer_media_group(self, media, **kw):
         for m in media:
@@ -158,6 +162,8 @@ class FakeBot(Bot):
         self.messages: list[FakeMessage] = []
         self.log: list[tuple] = []
         self._next = 100
+        self.blocked: set[int] = set()  # кто заблокировал бота
+        self.flood = 0                  # сколько раз ответить «слишком часто, подождите»
 
     def _id(self):
         self._next += 1
@@ -189,6 +195,34 @@ class FakeBot(Bot):
         self.messages.append(m)
         self.log.append(("SEND", chat_id, m))
         return m
+
+    def find(self, chat_id, message_id) -> FakeMessage | None:
+        for m in self.messages:
+            if m.chat.id == chat_id and m.message_id == message_id and not m.deleted:
+                return m
+        return None
+
+    async def copy_message(self, chat_id, from_chat_id, message_id, reply_markup=None, **kw):
+        """Копия сообщения без «Переслано из». blocked — кто заблокировал бота; flood — сколько раз попросить паузу."""
+        if self.flood:
+            self.flood -= 1
+            raise TelegramRetryAfter("Too Many Requests: retry after 0", retry_after=0)
+        if chat_id in self.blocked:
+            raise TelegramForbiddenError("Forbidden: bot was blocked by the user")
+        src = self.find(from_chat_id, message_id)
+        if src is None:
+            raise TelegramBadRequest("Bad Request: message to copy not found")
+        m = FakeMessage(self, chat_id, BOT_USER, self._id(), text=src.text, caption=src.caption, photo=src.photo,
+                        markup=reply_markup)
+        self.messages.append(m)
+        self.log.append(("COPY", chat_id, m))
+        return m
+
+    async def edit_message_text(self, text, chat_id=None, message_id=None, reply_markup=None, **kw):
+        m = self.find(chat_id, message_id)
+        if m is None:
+            raise TelegramBadRequest("Bad Request: message to edit not found")
+        return await m.edit_text(text, reply_markup=reply_markup)
 
     async def send_contact(self, chat_id, phone_number, first_name, last_name=None, **kw):
         self.log.append(("CONTACT", chat_id, f"{first_name} {last_name or ''} {phone_number}"))
@@ -238,6 +272,23 @@ class Client:
         handled = await self.dp.feed("message", msg, self.state, self.bot)
         self._flush(f"👤 «{text}» → {handled}", start)
         return handled
+
+    async def reply(self, to: FakeMessage, text=None, photo=None, caption=None):
+        """Ответить на сообщение (так менеджер присылает пост для рассылки)."""
+        start = len(self.bot.log)
+        msg = FakeMessage(self.bot, self.chat_id, self.user, self.bot._id(), text=text, caption=caption,
+                          photo=[PhotoSize(photo)] if photo else None, reply_to=to)
+        self.bot.messages.append(msg)
+        handled = await self.dp.feed("message", msg, self.state, self.bot)
+        self._flush(f"👤 ↩︎ «{text or caption}» → {handled}", start)
+        return msg, handled
+
+    async def post(self, text=None, photo=None, caption=None) -> FakeMessage:
+        """Просто сообщение в чате, которое бот не видит (например, пост в группе без упоминания бота)."""
+        msg = FakeMessage(self.bot, self.chat_id, self.user, self.bot._id(), text=text, caption=caption,
+                          photo=[PhotoSize(photo)] if photo else None)
+        self.bot.messages.append(msg)
+        return msg
 
     async def contact(self, phone, own=True):
         start = len(self.bot.log)
